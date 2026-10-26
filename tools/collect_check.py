@@ -93,7 +93,16 @@ def main():
         kept = copy / "exports" / folder.name
         if not kept.is_dir() or (kept / "manifest.json").read_bytes() != (folder / "manifest.json").read_bytes():
             raise SystemExit("FAIL: the worker's copy of the export differs")
-        print(f"PASS: {len(images)} images with their labels reached the hub · {folder.name}")
+        # Asked again with no label changed: the earlier export goes as it is, and nothing new has to travel.
+        job = api("POST", f"/api/workers/{worker_id}/collect", {"recording": item["id"], "name": item["name"]})
+        seen.clear()
+        again = wait("the second collect", 120, ended)
+        if again["state"] != "done" or again.get("id") != job["id"] or again.get("total") != 0:
+            raise SystemExit(f"FAIL: the second collect: {again}")
+        exports = [path for path in (copy / "exports").iterdir() if path.is_dir()]
+        if len(exports) != 1:
+            raise SystemExit(f"FAIL: the second collect exported again: {[path.name for path in exports]}")
+        print(f"PASS: {len(images)} images with their labels reached the hub · {folder.name}; asked again, the export was reused")
     finally:
         if labeler:
             labeler.kill()

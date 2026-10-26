@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 
 namespace boccia::labeler {
 namespace fs = std::filesystem;
@@ -206,11 +207,33 @@ void Application::startCollect(const hub::Command& command) {
                           {"formats", {{"yolo", true}, {"coco_detection", true}, {"coco_mask", true}, {"crops", false}}}};
     const auto engine = engine_;
     launch("허브로 보낼 내보내기", [engine, payload] {
-        try { return JobResult{engine->nativeAction("export-flat", payload), {}}; }
+        try {
+            // An earlier export of the same frames, labels and formats is sent as it is (2026-10-26 "내보내는중은 왜 다시하는거지").
+            const std::string fingerprint = engine->nativeAction("export-plan", payload).value("fingerprint", "");
+            fs::path reused;
+            std::error_code ignored;
+            for (const auto& entry : fs::directory_iterator(fromUtf8(payload.at("folder").get<std::string>()), ignored)) {
+                const fs::path manifest = entry.path() / "manifest.json";
+                if (fingerprint.empty() || !entry.is_directory(ignored) || !fs::is_regular_file(manifest, ignored) || fs::exists(entry.path() / "INCOMPLETE.txt", ignored)) continue;
+                try {
+                    std::ifstream input(manifest, std::ios::binary);
+                    const Json written = Json::parse(input);
+                    if (written.value("fingerprint", "") == fingerprint && written.value("formats", Json()) == payload.at("formats") && entry.path().filename() > reused.filename())
+                        reused = entry.path();
+                } catch (const std::exception&) {}
+            }
+            if (!reused.empty()) return JobResult{Json{{"status", "complete"}, {"path", utf8(reused)}, {"reused", true}}, {}};
+            return JobResult{engine->nativeAction("export-flat", payload), {}};
+        }
         catch (const std::exception& error) { return JobResult{Json{{"status", "error"}, {"error", error.what()}}, {}}; }   // told to the hub, not the screen
     }, [this](JobResult result) {
-        exportStatus_ = result.data;
         const std::string state = result.data.value("status", "");
+        if (result.data.value("reused", false)) {   // nothing to export: the folder goes now
+            logLine("허브로 보내기 · " + collectName_ + " · 지난 내보내기 그대로");
+            if (upload_) upload_->send(fromUtf8(result.data.value("path", "")));
+            return;
+        }
+        exportStatus_ = result.data;
         if (state == "running" || state == "complete") { collectExporting_ = true; collectPath_ = result.data.value("path", ""); }
         else if (upload_) upload_->fail(result.data.value("error", "내보내지 못했습니다"));
     });
