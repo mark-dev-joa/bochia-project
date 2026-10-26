@@ -15,15 +15,22 @@ void writeText(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary); out << text; out.flush();
     if (!out) throw std::runtime_error("파일을 쓰지 못했습니다: " + utf8(path));
 }
-std::string encodePng(const cv::Mat& image) {
-    std::vector<unsigned char> bytes;
-    if (!cv::imencode(".png", image, bytes)) throw std::runtime_error("이미지를 PNG로 저장하지 못했습니다.");
-    return std::string(bytes.begin(), bytes.end());
-}
+std::string encodePng(const cv::Mat& image) { return encodeExportPng(image); }
 Json emptyCoco() {
     return {{"info", {{"description", "Boccia ball reviewed annotations"}, {"version", "1.0"}}}, {"licenses", Json::array()}, {"images", Json::array()}, {"annotations", Json::array()},
             {"categories", Json::array({{{"id", 1}, {"name", "boccia_ball"}, {"supercategory", "ball"}}})}};
 }
+}
+std::string encodeExportPng(const cv::Mat& image) {
+    cv::Mat written = image;
+    if (image.channels() == 3) {
+        cv::Mat planes[3];
+        cv::split(image, planes);
+        if (cv::countNonZero(planes[0] != planes[1]) == 0 && cv::countNonZero(planes[1] != planes[2]) == 0) written = planes[0];
+    }
+    std::vector<unsigned char> bytes;
+    if (!cv::imencode(".png", written, bytes)) throw std::runtime_error("이미지를 PNG로 저장하지 못했습니다.");
+    return std::string(bytes.begin(), bytes.end());
 }
 Json exportDataset(const Catalog& catalog, const Json& snapshot, const fs::path& exportRoot, bool crops, const std::function<void(int)>& progress) {
     // Every export gets a new directory. No stale labels, overwrite, or split fallback.

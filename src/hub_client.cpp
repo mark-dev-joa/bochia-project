@@ -118,7 +118,8 @@ std::vector<std::string> authHeaders(const Settings& settings, bool json = true)
 }
 // JSON for the wire: a byte that is not UTF-8 (a CP949 path inside an error message) becomes U+FFFD, not an exception.
 std::string wire(const Json& value) { return value.dump(-1, ' ', false, Json::error_handler_t::replace); }
-constexpr int UPLOAD_LANES = 4;   // contents in flight at once: a far worker PC hears each answer about 0.3 s late
+constexpr int UPLOAD_LANES = 16;   // contents in flight at once: a far worker PC hears each answer about 0.3 s late, and
+                                   // 4 lanes carried 0.4 MB/s from it (2026-10-26) where the other way ran at 3.9 MB/s
 // The SHA-256 of a file in lower-case hex; "" when it cannot be read.
 std::string fileSha256(const fs::path& path) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;

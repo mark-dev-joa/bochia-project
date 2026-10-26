@@ -614,6 +614,17 @@ std::vector<fs::path> listFiles(const fs::path& folder, const std::string& exten
 }
 Json readJson(const fs::path& path) { return Json::parse(readFile(path)); }
 cv::Mat readPng(const fs::path& path) { const std::string bytes = readFile(path); return cv::imdecode(cv::Mat(1, int(bytes.size()), CV_8UC1, const_cast<char*>(bytes.data())), cv::IMREAD_COLOR); }
+// 2026-10-26: a recording's 5 GB went to the hub at 0.4 MB/s; the mono cameras' frames were PNGs of three equal channels.
+void monoPngTests() {
+    cv::Mat gray(16, 16, CV_8UC1), three, colour(16, 16, CV_8UC3);
+    cv::randu(gray, 0, 256); cv::randu(colour, 0, 256);
+    cv::cvtColor(gray, three, cv::COLOR_GRAY2BGR);
+    const auto decode = [](const std::string& png) { return cv::imdecode(std::vector<unsigned char>(png.begin(), png.end()), cv::IMREAD_UNCHANGED); };
+    const cv::Mat mono = decode(encodeExportPng(three));
+    check(mono.channels() == 1 && cv::countNonZero(mono != gray) == 0, "a mono frame must be written as one channel with the same pixels");
+    const cv::Mat kept = decode(encodeExportPng(colour));
+    check(kept.channels() == 3 && cv::norm(kept, colour, cv::NORM_INF) == 0, "a colour frame must keep its three channels");
+}
 void exportTests() {
     Fixture fixture;
     Catalog catalog(fixture.source);
@@ -1199,6 +1210,7 @@ int main(int argc, char** argv) try {
     assistTests();
     storeTests();
     nativeTests();
+    monoPngTests();
     exportTests();
     samTests();
     selectionTests();
