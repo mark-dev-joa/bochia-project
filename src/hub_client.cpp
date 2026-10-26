@@ -1,8 +1,10 @@
 #include "hub_client.hpp"
 #include <windows.h>
 #include <winhttp.h>
+#include <bcrypt.h>
 #include <dxgi.h>
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "bcrypt.lib")
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -11,7 +13,9 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <utility>
 
@@ -114,6 +118,32 @@ std::vector<std::string> authHeaders(const Settings& settings, bool json = true)
 }
 // JSON for the wire: a byte that is not UTF-8 (a CP949 path inside an error message) becomes U+FFFD, not an exception.
 std::string wire(const Json& value) { return value.dump(-1, ' ', false, Json::error_handler_t::replace); }
+constexpr int UPLOAD_LANES = 4;   // contents in flight at once: a far worker PC hears each answer about 0.3 s late
+// The SHA-256 of a file in lower-case hex; "" when it cannot be read.
+std::string fileSha256(const fs::path& path) {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
+    std::string result;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    if (BCRYPT_SUCCESS(BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0))) {
+        std::ifstream file(path, std::ios::binary);
+        std::vector<char> buffer(size_t(1) << 20);
+        bool ok = bool(file);
+        while (ok && file) {
+            file.read(buffer.data(), std::streamsize(buffer.size()));
+            const auto got = file.gcount();
+            if (got > 0 && !BCRYPT_SUCCESS(BCryptHashData(hash, reinterpret_cast<PUCHAR>(buffer.data()), ULONG(got), 0))) ok = false;
+        }
+        unsigned char digest[32];
+        if (ok && !file.bad() && BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof digest, 0))) {
+            static constexpr char hex[] = "0123456789abcdef";
+            for (const unsigned char byte : digest) { result += hex[byte >> 4]; result += hex[byte & 15]; }
+        }
+        BCryptDestroyHash(hash);
+    }
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return result;
+}
 }
 
 std::string percentEncode(const std::string& utf8) {
@@ -507,6 +537,191 @@ void Client::finish(const Command& command, bool ok, const std::string& text) {
     { std::lock_guard guard(core_->lock); core_->results.push_back(Json{{"id", command.id}, {"ok", ok}, {"text", text}}); }
     core_->wake.notify_all();
 }
+
+// ---- FolderUpload
+
+struct FolderUpload::Core {
+    const Settings settings;
+    const std::string job;
+    mutable std::mutex lock;
+    std::condition_variable wake;
+    State state;                                     // under lock
+    std::uint64_t exportDone = 0, exportTotal = 0;   // under lock
+    bool progressed = false, stop = false;           // under lock
+    std::optional<fs::path> folder;                  // under lock: send() came
+    std::optional<std::string> failure;              // under lock: fail() came
+    std::vector<Session*> sessions;                  // under lock: the ones in use, for the destructor to cancel
+    Clock::time_point reported{};                    // the sending thread's
+    Core(Settings made, std::string id) : settings(std::move(made)), job(std::move(id)) {}
+
+    bool stopping() const { std::lock_guard guard(lock); return stop; }
+    void set(Phase phase, std::uint64_t done, std::uint64_t total, std::string error = {}, std::string where = {}) {
+        std::lock_guard guard(lock);
+        state = State{phase, done, total, std::move(error), std::move(where)};
+    }
+    void enlist(Session* session, bool in) {
+        std::lock_guard guard(lock);
+        if (in) sessions.push_back(session); else sessions.erase(std::remove(sessions.begin(), sessions.end(), session), sessions.end());
+    }
+    Reply call(Session& session, const char* method, const std::string& path, const std::string& body, bool json, int timeoutMs = UPLOAD_TIMEOUT_MS) {
+        return session.request(settings.address, method, "/collect/" + job + path, body, authHeaders(settings, json), timeoutMs);
+    }
+    void report(Session& session, const char* phase, std::uint64_t done, std::uint64_t total, const std::string& error = {}) {
+        Json body{{"state", phase}, {"done", done}, {"total", total}};
+        if (!error.empty()) body["error"] = error;
+        call(session, "POST", "/state", wire(body), true, 5000);   // a lost report changes nothing: the next one, or done, says more
+        reported = Clock::now();
+    }
+    // Three tries two seconds apart while the hub does not answer or answers 5xx; any other answer is the answer.
+    Reply retried(Session& session, const char* method, const std::string& path, const std::string& body, bool json) {
+        Reply reply;
+        for (int attempt = 0; attempt < 3 && !stopping(); ++attempt) {
+            reply = call(session, method, path, body, json);
+            if (reply.status != 0 && reply.status / 100 != 5) break;
+            std::unique_lock guard(lock);
+            wake.wait_for(guard, 2s, [&] { return stop; });
+        }
+        return reply;
+    }
+    static std::string problem(const char* what, const Reply& reply) {
+        return std::string(what) + " · " + (reply.status ? "HTTP " + std::to_string(reply.status) + (reply.body.empty() ? "" : " " + reply.body.substr(0, 200)) : reply.error);
+    }
+    void failed(Session& session, const std::string& why) { set(Phase::Failed, 0, 0, why); report(session, "failed", 0, 0, why); }
+    void run();
+    void upload(Session& session, const fs::path& root);
+};
+
+void FolderUpload::Core::run() {
+    Session session(UPLOAD_TIMEOUT_MS);
+    enlist(&session, true);
+    for (;;) {
+        std::optional<fs::path> sending;
+        std::optional<std::string> failing;
+        bool progress = false;
+        std::uint64_t done = 0, total = 0;
+        {
+            std::unique_lock guard(lock);
+            wake.wait_for(guard, 1s, [&] { return stop || folder || failure; });   // the export's progress goes at most once a second
+            if (stop) break;
+            sending = folder; failing = failure;
+            progress = progressed && Clock::now() - reported >= 1s;
+            if (progress) progressed = false;
+            done = exportDone; total = exportTotal;
+        }
+        if (failing) { failed(session, *failing); break; }
+        if (sending) { upload(session, *sending); break; }
+        if (progress) report(session, "exporting", done, total);
+    }
+    enlist(&session, false);
+}
+
+// The list with every file's SHA-256, then the contents the hub lacks over UPLOAD_LANES connections, then done.
+void FolderUpload::Core::upload(Session& session, const fs::path& root) {
+    set(Phase::Uploading, 0, 0);
+    Json files = Json::array();
+    std::map<std::string, fs::path> contents;
+    std::error_code error;
+    for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+        if (stopping()) return;
+        if (!it->is_regular_file(error)) continue;
+        const std::string digest = fileSha256(it->path());
+        if (digest.empty()) return failed(session, "읽지 못함 · " + narrow(it->path().filename().wstring()));
+        files.push_back({{"path", narrow(fs::relative(it->path(), root, error).generic_wstring())}, {"size", std::uint64_t(it->file_size(error))}, {"sha256", digest}});
+        contents.emplace(digest, it->path());
+    }
+    if (error || files.empty()) return failed(session, "내보낸 폴더를 읽지 못함");
+    const Reply listed = retried(session, "POST", "/manifest", wire(Json{{"name", narrow(root.filename().wstring())}, {"files", files}}), true);
+    if (stopping()) return;
+    if (listed.status != 200) return failed(session, problem("목록", listed));
+    std::vector<std::string> missing;
+    try { const Json answer = Json::parse(listed.body); for (const auto& item : answer.at("missing")) missing.push_back(item.get<std::string>()); }   // the answer must outlive the loop
+    catch (const std::exception&) { return failed(session, "목록 · 허브의 답을 읽지 못함"); }
+    const std::uint64_t total = missing.size();
+    set(Phase::Uploading, 0, total);
+    std::atomic<size_t> next{0};
+    std::atomic<std::uint64_t> sent{0};
+    std::atomic<int> working{UPLOAD_LANES};
+    std::mutex brokenLock;
+    std::string broken;   // under brokenLock: the first lane's failure ends the others
+    const auto lane = [&](Session& own) {
+        for (;;) {
+            const size_t index = next++;
+            if (index >= missing.size() || stopping()) break;
+            { std::lock_guard guard(brokenLock); if (!broken.empty()) break; }
+            const auto found = contents.find(missing[index]);
+            std::string why;
+            if (found == contents.end()) why = "허브가 모르는 내용을 달라고 함";
+            else {
+                std::ifstream file(found->second, std::ios::binary);
+                const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                const Reply put = retried(own, "PUT", "/blobs/" + missing[index], bytes, false);
+                if (put.status != 204) why = problem("보내기", put);
+            }
+            if (!why.empty()) { std::lock_guard guard(brokenLock); if (broken.empty()) broken = why; break; }
+            set(Phase::Uploading, ++sent, total);
+        }
+        --working;
+        wake.notify_all();
+    };
+    std::vector<std::unique_ptr<Session>> own;
+    std::vector<std::thread> lanes;
+    for (int i = 0; i < UPLOAD_LANES; ++i) {
+        own.push_back(std::make_unique<Session>(UPLOAD_TIMEOUT_MS));
+        enlist(own.back().get(), true);
+        if (stopping()) own.back()->cancel();
+        lanes.emplace_back(lane, std::ref(*own.back()));
+    }
+    while (working > 0) {   // the sending's progress, once a second
+        {
+            std::unique_lock guard(lock);
+            wake.wait_for(guard, 1s, [&] { return stop || working == 0; });
+        }
+        if (working > 0 && !stopping()) report(session, "uploading", sent, total);
+    }
+    for (auto& thread : lanes) thread.join();
+    for (auto& one : own) enlist(one.get(), false);
+    if (stopping()) return;
+    if (!broken.empty()) return failed(session, broken);
+    const Reply finished = retried(session, "POST", "/done", "{}", true);
+    if (stopping()) return;
+    if (finished.status != 200) return failed(session, problem("마침", finished));
+    std::string where;
+    try { where = Json::parse(finished.body).value("folder", ""); } catch (const std::exception&) {}
+    set(Phase::Done, total, total, {}, where);
+}
+
+FolderUpload::FolderUpload(Settings settings, std::string job) : core_(std::make_shared<Core>(std::move(settings), job)), job_(std::move(job)) {
+    thread_ = std::thread([core = core_] { core->run(); });
+}
+FolderUpload::~FolderUpload() {
+    {
+        std::lock_guard guard(core_->lock);
+        core_->stop = true;
+        for (Session* session : core_->sessions) session->cancel();   // a request in flight returns at once
+    }
+    core_->wake.notify_all();
+    if (thread_.joinable()) thread_.join();
+}
+void FolderUpload::exporting(std::uint64_t done, std::uint64_t total) {
+    std::lock_guard guard(core_->lock);
+    if (core_->folder || core_->failure) return;
+    core_->exportDone = done; core_->exportTotal = total; core_->progressed = true;
+    core_->state.done = done; core_->state.total = total;
+}
+void FolderUpload::send(const fs::path& folder) {
+    { std::lock_guard guard(core_->lock); if (!core_->failure && !core_->folder) core_->folder = folder; }
+    core_->wake.notify_all();
+}
+void FolderUpload::fail(const std::string& error) {
+    {
+        std::lock_guard guard(core_->lock);
+        if (core_->folder || core_->failure) return;
+        core_->failure = error;
+        core_->state = State{Phase::Failed, 0, 0, error, {}};
+    }
+    core_->wake.notify_all();
+}
+FolderUpload::State FolderUpload::state() const { std::lock_guard guard(core_->lock); return core_->state; }
 
 Client::State Client::state() const { return core_->state; }
 std::string Client::lastError() const { std::lock_guard guard(core_->lock); return core_->error; }

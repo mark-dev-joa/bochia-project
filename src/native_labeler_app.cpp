@@ -36,7 +36,7 @@ Application::Application(Configuration config): config_(std::move(config)), poll
 }
 Application::~Application() {
     logLine("종료");
-    setLogSink(nullptr);hub_.reset();   // the hub client stops first: its threads touch nothing of the app after this
+    upload_.reset();setLogSink(nullptr);hub_.reset();   // the upload and the hub client stop first: their threads touch nothing of the app after this
     if(task_.valid()) task_.wait(); if(thumbTask_.valid()) thumbTask_.wait(); if(ahead_.valid()) ahead_.wait();
     if(config_.rememberUi){try{rememberPosition();}catch(...){}try{if(projectOpened())rememberProject(workspace_.empty()?config_.project:workspace_);}catch(...){}} releaseFrames();deleteDoomed();
     for(auto& [key,id]:thumbs_)if(id)glDeleteTextures(1,&id);
@@ -853,7 +853,7 @@ void Application::poll(){
             const Json revisions=result.data.value("revisions",Json::object());
             const bool changed=oldRevision!=revisions.value("revision",0)||oldAuto!=revisions.value("auto_revision",0);
             if(changed||runningJobs()<runningBefore)refreshCatalog(changed);   // the catalog, then the scene again when the labels moved under it
-            if(exporting&&exportStatus_.value("status","")!="running"){message_=exportStatus_.contains("error")?"내보내기가 실패했습니다. 내보내기 화면에서 원인을 확인하세요.":"내보내기를 마쳤습니다.";refreshStage();}
+            if(exporting&&exportStatus_.value("status","")!="running"){if(!collectExporting_&&!(upload_&&exportStatus_.value("path","")==collectPath_))message_=exportStatus_.contains("error")?"내보내기가 실패했습니다. 내보내기 화면에서 원인을 확인하세요.":"내보내기를 마쳤습니다.";refreshStage();}   // the hub's 가져오기 is not the worker's export
         };
     }
 }
@@ -1256,7 +1256,17 @@ void Application::statusBar() {
         if(ImGui::InvisibleButton("##hubState",{wordWidth+16,20}))later_=[this]{openWorkerDialog();};
         if(ImGui::IsItemHovered()&&!joined)ImGui::SetTooltip("%s",hub_->lastError().c_str());
     }
-    if(projectOpened()){
+    if(upload_&&!collectEnded_){   // the hub's 가져오기 (design/hub/COLLECT.md): no stop here, the hub asked for it
+        const auto state=upload_->state();
+        const bool sending=state.phase==hub::FolderUpload::Phase::Uploading;
+        const std::string text=std::string(sending?"허브로 보내는 중":"허브로 보낼 내보내기")+(state.total?"  "+grouped(int(state.done))+" / "+grouped(int(state.total)):"");
+        float right=x-24-hubWidth;const float bar=90;
+        draw->AddRectFilled({right-bar,origin.y+12},{right,origin.y+16},theme::bg4,2);
+        if(state.total>0)draw->AddRectFilled({right-bar,origin.y+12},{right-bar+bar*std::min(1.f,float(state.done)/float(state.total)),origin.y+16},theme::accent,2);
+        right-=bar+10;
+        theme::write(draw,{right-theme::extent(text,theme::caption).x,origin.y+14-theme::caption/2},theme::text2,text,theme::caption);
+    }
+    else if(projectOpened()){
         struct Running{const Json* state;std::string label;const char* stop;};
         const Running jobs[]={{&redraftStatus_,"초안 다시 만들기 · "+redraftStatus_.value("stage",""),"stop-redraft"},{&missingStatus_,"빠진 공 찾기","stop-missing"},{&occlusionStatus_,"가려진 공 표시","stop-occluded"}};
         for(const auto& job:jobs){

@@ -4,6 +4,7 @@
 // and takes; nothing here blocks the app's thread.
 #include <nlohmann/json.hpp>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -62,6 +63,29 @@ private:
     std::shared_ptr<Core> core_;
     std::thread sender_, poller_;
 };
+// A recording the hub asked for (design/hub/COLLECT.md), sent on connections and threads of its own so the client's status
+// and commands go on meanwhile: the export's progress, then the export folder's list, the contents the hub lacks (a few at a
+// time) and done. Destroying it stops the sending; the hub keeps what came, and a new request sends only the rest.
+class FolderUpload {
+public:
+    enum class Phase { Exporting, Uploading, Done, Failed };
+    struct State { Phase phase = Phase::Exporting; std::uint64_t done = 0, total = 0; std::string error, folder; };   // folder: where the hub put it
+    FolderUpload(Settings settings, std::string job);
+    ~FolderUpload();
+    FolderUpload(const FolderUpload&) = delete;
+    FolderUpload& operator=(const FolderUpload&) = delete;
+    void exporting(std::uint64_t done, std::uint64_t total);   // told to the hub at most once a second
+    void send(const std::filesystem::path& folder);            // the export is written: its list, the missing contents, done
+    void fail(const std::string& error);                       // the export failed: told to the hub, and the sending ends
+    State state() const;
+    const std::string& job() const { return job_; }
+private:
+    struct Core;
+    std::shared_ptr<Core> core_;
+    std::thread thread_;
+    std::string job_;
+};
+
 std::string hostName();      // this PC's name (DNS host name)
 std::string gpuName();       // the first NVIDIA adapter's name, else the first hardware adapter's, else ""
 std::string accountName();   // the Windows account

@@ -23,7 +23,7 @@ Json hubProgress(const Json& catalog, const std::string& worker, std::time_t now
             char name[48];
             std::snprintf(name, sizeof name, "%s %02d", scene.value("source_type", "") == "images" ? "이미지 자료" : "촬영", number);
             found = where.emplace(number, recordings.size()).first;
-            recordings.push_back({{"name", name}, {"reviewed", 0}, {"target", 0}});
+            recordings.push_back({{"id", scene.value("recording", "")}, {"name", name}, {"reviewed", 0}, {"target", 0}});   // the id: the hub's 가져오기 asks by it
         }
         auto& entry = recordings[found->second];
         if (!scene.contains("members") || !scene["members"].is_array()) continue;

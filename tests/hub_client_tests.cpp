@@ -31,6 +31,13 @@ bool waitUntil(const std::function<bool()>& ready, double seconds) {
 }
 double secondsSince(Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); }
 void writeFile(const fs::path& path, const std::string& text) { fs::create_directories(path.parent_path()); std::ofstream(path, std::ios::binary) << text; }
+std::string readFile(const fs::path& path) { std::ifstream file(path, std::ios::binary); return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()); }
+fs::path utf8Path(const std::string& text) {
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
+    std::wstring wide(size_t(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), wide.data(), size);
+    return wide;
+}
 std::string stamp(int i, const char* day = "2030-01-01") { char text[40]; std::snprintf(text, sizeof text, "%s 00:00:%02d.%03d", day, i / 1000, i % 1000); return text; }
 
 Session control;   // the test's own control-API calls
@@ -195,6 +202,46 @@ int main() { try {
         for (const auto& event : api(hub.address(), "GET", idPath + "/events")) texts.push_back(event["text"]);
         check(texts == std::vector<std::string>{"작업자 · 테스트@" + pc + " · 버전 0", "내 줄"}, "the backfill must count the lines after the hub's name's mark");
         std::cout << "a client without a name takes the invite's name\n";
+    }
+    {   // design/hub/COLLECT.md: a recording the hub asked for goes over as its export folder; a second time only what changed
+        HubProcess hub(temp / "hub6");
+        const std::string token = api(hub.address(), "POST", "/api/invites", Json{{"worker", "테스트"}})["token"];
+        Client client(settings(hub.address(), token), outbox, logFile, registration);
+        check(waitUntil([&] { return client.state() == Client::State::Connected; }, 3), "did not connect to the sixth hub");
+        const fs::path folder = temp / "exports" / "2026-10-26-1520-1b11865a";
+        writeFile(folder / "images" / "rec_camera-1_000003.png", std::string("\x89PNG one", 8));
+        writeFile(folder / "images" / "rec_camera-1_000004.png", std::string("\x89PNG two", 8));
+        writeFile(folder / "labels" / "rec_camera-1_000003.txt", "0 0.5 0.5 0.1 0.1\n");
+        writeFile(folder / "labels" / "rec_camera-1_000004.txt", "");   // a confirmed image without balls
+        writeFile(folder / "manifest.json", "{\"format\": \"boccia-labeler-export-1\"}");
+        const auto ask = [&] { return api(hub.address(), "POST", idPath + "/collect", Json{{"recording", "rec"}, {"name", "촬영 01"}})["id"].get<std::string>(); };
+        const auto ended = [](FolderUpload& upload) {
+            return waitUntil([&] { const auto phase = upload.state().phase; return phase == FolderUpload::Phase::Done || phase == FolderUpload::Phase::Failed; }, 20);
+        };
+        std::string where;
+        {
+            FolderUpload upload(settings(hub.address(), token), ask());
+            upload.exporting(1, 2);
+            upload.send(folder);
+            check(ended(upload) && upload.state().phase == FolderUpload::Phase::Done, ("the folder must reach the hub: " + upload.state().error).c_str());
+            check(upload.state().total == 5, "five different contents go the first time");
+            where = upload.state().folder;
+        }
+        for (const char* path : {"images/rec_camera-1_000003.png", "images/rec_camera-1_000004.png", "labels/rec_camera-1_000003.txt", "labels/rec_camera-1_000004.txt", "manifest.json"})
+            check(fs::exists(utf8Path(where) / path) && readFile(utf8Path(where) / path) == readFile(folder / path), path);
+        writeFile(folder / "labels" / "rec_camera-1_000003.txt", "0 0.5 0.5 0.2 0.2\n");
+        {
+            FolderUpload upload(settings(hub.address(), token), ask());
+            upload.send(folder);
+            check(ended(upload) && upload.state().phase == FolderUpload::Phase::Done && upload.state().total == 1, "a second time only the changed label goes");
+        }
+        {
+            FolderUpload upload(settings(hub.address(), token), ask());
+            upload.fail("디스크 가득 참");
+            check(waitUntil([&] { const auto found = worker(hub.address(), id); return found["collects"]["rec"].value("state", "") == "failed"; }, 5),
+                  "a failed export must reach the hub");
+        }
+        std::cout << "a collected recording reaches the hub, a second time only what changed\n";
     }
     fs::remove_all(temp);
     std::cout << "PASS: knock, register, status, events with log backfill, commands, outbox, invalid UTF-8 and shutdown\n";

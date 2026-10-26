@@ -103,9 +103,9 @@ void hubProgressTests() {
         return made; };
     const Json catalog{{"target_images", 7}, {"reviewed_target_images", 4},
         {"scenes", Json::array({
-            {{"recording_number", 1}, {"members", Json::array({{{"key", "a"}, {"selected", true}, {"reviewed", true}}, {{"key", "b"}, {"selected", true}, {"reviewed", true}}})}},
-            {{"recording_number", 2}, {"members", Json::array({{{"key", "c"}, {"selected", true}, {"reviewed", true}}, {{"key", "x"}, {"selected", false}, {"reviewed", false}}})}},
-            {{"recording_number", 3}, {"source_type", "images"}, {"members", Json::array({{{"key", "p"}, {"reviewed", false}}})}}})},
+            {{"recording", "r1"}, {"recording_number", 1}, {"members", Json::array({{{"key", "a"}, {"selected", true}, {"reviewed", true}}, {{"key", "b"}, {"selected", true}, {"reviewed", true}}})}},
+            {{"recording", "r2"}, {"recording_number", 2}, {"members", Json::array({{{"key", "c"}, {"selected", true}, {"reviewed", true}}, {{"key", "x"}, {"selected", false}, {"reviewed", false}}})}},
+            {{"recording", "r3"}, {"recording_number", 3}, {"source_type", "images"}, {"members", Json::array({{{"key", "p"}, {"reviewed", false}}})}}})},
         {"summary", {{"frames", {
             {"a", frame("reviewed", "홍길동", "2026-10-20 14:55:00")}, {"b", frame("reviewed", "홍길동", "2026-10-20 09:00:00")},
             {"c", frame("reviewed", "홍길동", "2026-10-17 10:00:00")}, {"d", frame("reviewed", "김민수", "2026-10-20 14:58:00")},
@@ -113,8 +113,9 @@ void hubProgressTests() {
             {"g", frame("draft", "", "", true)}, {"h", frame("reviewed", "홍길동", "2026-10-12 10:00:00")}}}}}};
     const Json progress = hubProgress(catalog, "홍길동", now);
     check(progress["target"] == 7 && progress["reviewed"] == 4 && progress["hold"] == 1 && progress["propagated"] == 1, "progress totals");
-    check(progress["recordings"] == Json::array({{{"name", "촬영 01"}, {"reviewed", 2}, {"target", 2}}, {{"name", "촬영 02"}, {"reviewed", 1}, {"target", 1}},
-                                                 {{"name", "이미지 자료 03"}, {"reviewed", 0}, {"target", 1}}}), "progress per recording");
+    // Each recording carries its id: the hub's 가져오기 asks for a recording by it (design/hub/COLLECT.md).
+    check(progress["recordings"] == Json::array({{{"id", "r1"}, {"name", "촬영 01"}, {"reviewed", 2}, {"target", 2}}, {{"id", "r2"}, {"name", "촬영 02"}, {"reviewed", 1}, {"target", 1}},
+                                                 {{"id", "r3"}, {"name", "이미지 자료 03"}, {"reviewed", 0}, {"target", 1}}}), "progress per recording");
     Json dates = Json::array(), counts = Json::array();
     for (const auto& day : progress["days"]) { dates.push_back(day["date"]); counts.push_back(day["count"]); }
     check(dates == Json::array({"10-14", "10-15", "10-16", "10-17", "10-18", "10-19", "10-20"}) && counts == Json::array({0, 0, 0, 1, 0, 0, 2}),

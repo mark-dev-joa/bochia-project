@@ -12,6 +12,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <atomic>
 #include <mutex>
@@ -227,6 +228,14 @@ private:
     std::array<ImGuiID, 2> workerFieldIds_{};       // the dialog's two fields as drawn last, for workerDialogCheckStep
     std::array<ImVec2, 2> workerFieldMin_{}, workerFieldMax_{};
     void startHub();                                 // the client from settings_, or its new settings; none without an invite code
+    // A recording the hub asked for (design/hub/COLLECT.md): its command waits until no foreground job runs, then the
+    // recording is exported to the project's exports folder and the folder goes to the hub.
+    std::unique_ptr<hub::FolderUpload> upload_;
+    std::optional<hub::Command> collectWanted_;
+    bool collectExporting_ = false, collectEnded_ = false;
+    std::string collectName_, collectPath_;          // "촬영 01" for the log; the export folder being written
+    void startCollect(const hub::Command& command);
+    void collectTick();                              // in hubTick: the export's progress to the upload, its end, the log
     void hubTick();                                  // at the end of tick(): the status, the registration and the commands
     void openWorkerDialog();
     void workerPopup();

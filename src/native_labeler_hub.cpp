@@ -181,12 +181,70 @@ Json Application::hubJob() const {
     return nullptr;
 }
 
+// The hub's 가져오기 (design/hub/COLLECT.md): the recording is exported as the 내보내기 tab would (YOLO, COCO detection and
+// masks, into the project's exports) without opening its dialog, and the upload takes the folder from there.
+void Application::startCollect(const hub::Command& command) {
+    Json request;
+    try { request = Json::parse(command.value); } catch (const std::exception&) {}
+    const std::string job = request.is_object() ? request.value("job", "") : "", recording = request.is_object() ? request.value("recording", "") : "";
+    const auto refuse = [&](const std::string& why) { hub_->finish(command, false, why); logLine("오류 · 허브로 보내기 · " + why); };
+    if (job.empty() || recording.empty()) return refuse("요청 형식이 다릅니다");
+    if (!projectOpened()) return refuse("열린 프로젝트가 없습니다");
+    std::string name;
+    for (const auto& item : catalog_.value("recordings", Json::array()))
+        if (item.value("id", "") == recording) name = item.value("title", item.value("name", recording));
+    if (name.empty()) return refuse("이 프로젝트에 그 촬영이 없습니다");
+    if (catalog_.value("stats", Json::object()).value(recording, Json::object()).value("export_images", 0) <= 0) return refuse("확인한 이미지가 없습니다");
+    if (importing() || exportStatus_.value("status", "") == "running") return refuse("임포트나 내보내기 중입니다");
+    hub::Settings made;
+    made.address = settings_.hubAddress; made.token = settings_.token; made.worker = settings_.worker;
+    made.pc = hub::hostName(); made.account = hub::accountName(); made.app = "labeler"; made.version = boccia::versionString();
+    upload_ = std::make_unique<hub::FolderUpload>(made, job);
+    collectName_ = name; collectPath_.clear(); collectExporting_ = false; collectEnded_ = false;
+    logLine("허브로 보내기 · " + name);
+    const Json payload = {{"recordings", Json::array({recording})}, {"folder", utf8(config_.exports)},
+                          {"formats", {{"yolo", true}, {"coco_detection", true}, {"coco_mask", true}, {"crops", false}}}};
+    const auto engine = engine_;
+    launch("허브로 보낼 내보내기", [engine, payload] {
+        try { return JobResult{engine->nativeAction("export-flat", payload), {}}; }
+        catch (const std::exception& error) { return JobResult{Json{{"status", "error"}, {"error", error.what()}}, {}}; }   // told to the hub, not the screen
+    }, [this](JobResult result) {
+        exportStatus_ = result.data;
+        const std::string state = result.data.value("status", "");
+        if (state == "running" || state == "complete") { collectExporting_ = true; collectPath_ = result.data.value("path", ""); }
+        else if (upload_) upload_->fail(result.data.value("error", "내보내지 못했습니다"));
+    });
+    hub_->finish(command, true, "내보내기 시작");
+}
+
+void Application::collectTick() {
+    if (collectWanted_ && !busy()) { const hub::Command command = *collectWanted_; collectWanted_.reset(); startCollect(command); }
+    if (!upload_) return;
+    if (collectExporting_ && !busy() && engine_) {
+        const Json status = engine_->exportStatus();
+        if (status.value("path", "") == collectPath_) {   // another export's state is not ours
+            const std::string state = status.value("status", "");
+            if (state == "running") upload_->exporting(status.value("done", 0), status.value("total", 0));
+            else if (state == "complete") { collectExporting_ = false; upload_->send(fromUtf8(collectPath_)); }
+            else if (!state.empty()) {
+                collectExporting_ = false;
+                upload_->fail(state == "stopped" ? std::string("내보내기 중단") : status.value("error", Json("내보내지 못했습니다")).is_string() ? status["error"].get<std::string>() : "내보내지 못했습니다");
+            }
+        }
+    }
+    if (collectEnded_) return;
+    const auto state = upload_->state();
+    if (state.phase == hub::FolderUpload::Phase::Done) { collectEnded_ = true; logLine("허브로 보냄 · " + collectName_ + " · 새 파일 " + grouped(int(state.total)) + "개"); }
+    else if (state.phase == hub::FolderUpload::Phase::Failed) { collectEnded_ = true; logLine("오류 · 허브로 보내기 · " + state.error); }
+}
+
 // At the end of every tick: the status when it changed, the registration the next knock sends, and the commands.
 void Application::hubTick() {
     if (!hub_) return;
     const auto now = std::chrono::steady_clock::now();
     if (now - hubTicked_ < std::chrono::milliseconds(500)) return;
     hubTicked_ = now;
+    collectTick();
     // The invite code names the worker (2026-10-21): once the hub has registered us, its name is the one the labels carry
     // (reviewed_by), the progress counts and the backfill's mark tells.
     if (const auto named = hub_->worker(); !named.empty() && named != settings_.worker) {
@@ -220,6 +278,10 @@ void Application::hubTick() {
             else { hub_->upload("log", file); hub_->finish(command, true, utf8(file.filename())); }
         }
         else if (command.name == "ping") hub_->finish(command, true, "pong");
+        else if (command.name == "collect") {
+            if (collectWanted_ || (upload_ && !collectEnded_)) hub_->finish(command, false, "다른 촬영을 보내는 중");
+            else collectWanted_ = command;   // started by collectTick once no foreground job runs
+        }
         else hub_->finish(command, false, "모르는 명령");
     }
 }
