@@ -118,8 +118,9 @@ std::vector<std::string> authHeaders(const Settings& settings, bool json = true)
 }
 // JSON for the wire: a byte that is not UTF-8 (a CP949 path inside an error message) becomes U+FFFD, not an exception.
 std::string wire(const Json& value) { return value.dump(-1, ' ', false, Json::error_handler_t::replace); }
-constexpr int UPLOAD_LANES = 16;   // contents in flight at once: a far worker PC hears each answer about 0.3 s late, and
-                                   // 4 lanes carried 0.4 MB/s from it (2026-10-26) where the other way ran at 3.9 MB/s
+constexpr int UPLOAD_LANES = 8;   // contents in flight at once: a far worker PC hears each answer about 0.3 s late; its line
+                                  // carried ~0.5 MB/s whatever the lanes (2026-10-26), and 16 lanes left 2 MB files past 60 s
+constexpr size_t UPLOAD_FLOOR_BYTES_PER_MS = 4;   // a content's time limit assumes at least 4 KB/s for it, never under 60 s
 // The SHA-256 of a file in lower-case hex; "" when it cannot be read.
 std::string fileSha256(const fs::path& path) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
@@ -573,11 +574,13 @@ struct FolderUpload::Core {
         call(session, "POST", "/state", wire(body), true, 5000);   // a lost report changes nothing: the next one, or done, says more
         reported = Clock::now();
     }
-    // Three tries two seconds apart while the hub does not answer or answers 5xx; any other answer is the answer.
+    // Five tries two seconds apart while the hub does not answer or answers 5xx; any other answer is the answer. The time
+    // limit grows with the body: on a slow line a 2 MB image shared with the other lanes takes minutes (2026-10-26).
     Reply retried(Session& session, const char* method, const std::string& path, const std::string& body, bool json) {
         Reply reply;
-        for (int attempt = 0; attempt < 3 && !stopping(); ++attempt) {
-            reply = call(session, method, path, body, json);
+        const int timeoutMs = int(std::max<size_t>(UPLOAD_TIMEOUT_MS, body.size() / UPLOAD_FLOOR_BYTES_PER_MS));
+        for (int attempt = 0; attempt < 5 && !stopping(); ++attempt) {
+            reply = call(session, method, path, body, json, timeoutMs);
             if (reply.status != 0 && reply.status / 100 != 5) break;
             std::unique_lock guard(lock);
             wake.wait_for(guard, 2s, [&] { return stop; });
