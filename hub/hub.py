@@ -275,7 +275,10 @@ class Hub:
                 if key in body:
                     entry[key] = body[key]
             entry.pop("left", None)     # started again after a bye
-            entry.update({"token_hash": hash_, "registered": now(), "last_seen": now(), "session": str(body.get("session", ""))})
+            previous, session = entry.get("session", ""), str(body.get("session", ""))
+            entry.update({"token_hash": hash_, "registered": now(), "last_seen": now(), "session": session})
+            if previous and session and previous != session:   # a new labeler, not the same one after a hub restart
+                self.collects.abandon(worker_id, "라벨러가 다시 켜짐")
             self.sessions[hash_] = worker_id
             self._write_json("workers.json", self.workers)
             self.wake.notify_all()      # a poll of an older session of this worker ends now

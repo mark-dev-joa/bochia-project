@@ -231,6 +231,17 @@ class Collects:
         self.say(f"{worker_id} → 가져옴 {job['name']} · {job['images']}장 · {target}")
         return {"folder": str(target)}
 
+    def abandon(self, worker_id, reason):
+        """The worker's labeler started again: what it was sending will not come, so the screen offers 다시 at once."""
+        with self.lock:
+            stamp, changed = now(), False
+            for job in self.jobs.values():
+                if job["worker"] == worker_id and job["state"] in ("requested", "exporting", "uploading"):
+                    job.update({"state": "failed", "error": reason, "updated": stamp})
+                    changed = True
+            if changed:
+                self._write()
+
     def latest(self, worker_id):
         """The newest record per recording of the worker, as the hub's screen shows it."""
         with self.lock:

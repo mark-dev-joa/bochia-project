@@ -157,6 +157,17 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(self.call("POST", f"/collect/{cid}/done", {}, other)[0], 404)
         self.assertEqual(self.call("POST", f"/collect/{cid}/manifest", {"name": "e", "files": files})[0], 401)
 
+    def test_a_restarted_labeler_ends_its_unfinished_collect(self):
+        # 2026-10-26: the worker restarted the labeler for a faster version; the row had to wait 2 minutes for 다시
+        session = {"app": "labeler", "pc": "joonyeon", "version": "1", "session": "a"}
+        self.assertEqual(self.call("POST", "/register", session, self.token)[0], 200)
+        cid = self.ask()["id"]
+        self.assertEqual(self.call("POST", f"/collect/{cid}/state", {"state": "uploading", "done": 29, "total": 5129}, self.token)[0], 204)
+        self.assertEqual(self.call("POST", "/register", session, self.token)[0], 200)   # the same labeler again: a hub restart
+        self.assertEqual(self.latest()["state"], "uploading")
+        self.assertEqual(self.call("POST", "/register", dict(session, session="b"), self.token)[0], 200)
+        self.assertEqual((self.latest()["state"], self.latest()["error"]), ("failed", "라벨러가 다시 켜짐"))
+
     def test_open_needs_a_taken_folder(self):
         cid = self.ask()["id"]
         self.assertEqual(self.call("POST", f"/api/workers/홍길동@joonyeon/collects/{cid}/open", {})[0], 409)
