@@ -30,6 +30,13 @@ except ImportError:                # a script (python hub/hub.py serve) or loade
     _spec = importlib.util.spec_from_file_location("boccia_hub_release", Path(__file__).with_name("release.py"))
     release = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(release)
+try:
+    from . import collect          # design/hub/COLLECT.md
+except ImportError:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("boccia_hub_collect", Path(__file__).with_name("collect.py"))
+    collect = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(collect)
 
 CONNECTED_SECONDS = 15
 BODY_LIMIT = 50 * 1024 * 1024
@@ -78,6 +85,12 @@ def valid_name(text):
     return isinstance(text, str) and 0 < len(text) <= 64 and text == text.strip() and "@" not in text and not FOLDER_UNSAFE.search(text)
 
 
+def open_folder(path):
+    """Shows a folder in this PC's file manager: the hub runs in the person's own session (Boccia Hub.exe starts it)."""
+    if hasattr(os, "startfile"):
+        os.startfile(path)
+
+
 class HubError(Exception):
     def __init__(self, status, text):
         super().__init__(text)
@@ -85,8 +98,9 @@ class HubError(Exception):
 
 
 class Hub:
-    def __init__(self, storage, say=None, control_from=(), ui=None):
+    def __init__(self, storage, say=None, control_from=(), ui=None, opener=None):
         self.storage = Path(storage)
+        self.opener = opener or open_folder   # tests pass their own: no window opens
         self._echo = say or (lambda text: None)
         self.control_from = set(control_from)   # addresses allowed to use /api besides this PC (--control-from)
         self.ui = Path(ui) if ui else Path(__file__).with_name("ui")
@@ -117,6 +131,7 @@ class Hub:
             except (OSError, ValueError):
                 pass
         self._load_commands()
+        self.collects = collect.Collects(self.storage, self.say, folder_name)
 
     # ---- storage
 
@@ -308,6 +323,7 @@ class Hub:
 
     def worker_list(self):
         threshold = datetime.now() - timedelta(seconds=CONNECTED_SECONDS)
+        latest = release.current_version(self.storage, "labeler")   # the screen marks a labeler that is not on it
         with self.lock:
             result = []
             for worker_id, entry in self.workers.items():
@@ -321,7 +337,8 @@ class Hub:
                                "last_seen": entry.get("last_seen", ""), "since": entry.get("since", ""),
                                "registered": entry.get("registered", ""), "last_action": self._last_action(worker_id),
                                "device": entry.get("device"), "summary": entry.get("summary"),
-                               "status": self.status.get(worker_id, {})})
+                               "status": self.status.get(worker_id, {}), "collects": self.collects.latest(worker_id),
+                               "release": latest if entry.get("app") == "labeler" else ""})
             return result
 
     def _last_action(self, worker_id):
@@ -557,6 +574,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._handle("POST")
 
+    def do_PUT(self):   # a content of a collect, streamed to disk (design/hub/COLLECT.md)
+        self._handle("PUT")
+
     def _handle(self, method):
         hub = self.server.hub
         try:
@@ -570,7 +590,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._screen(hub, method, parts)
             else:
                 self._app(hub, method, parts, query, body)
-        except HubError as error:
+        except (HubError, collect.CollectError) as error:
+            if method == "PUT":
+                self.close_connection = True   # its body may be left unread
             self._json({"error": str(error)}, error.status)
         except Exception as error:      # noqa: BLE001 — keep serving, tell the caller what broke
             try:
@@ -600,6 +622,19 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["register"] and method == "POST":
             return self._json(hub.register(hash_, self._parse(body)))
         worker_id = hub.resolve(hash_, unquote(self.headers.get("X-Boccia-Pc", "")).strip())   # the PC name travels percent-encoded
+        if parts[:1] == ["collect"] and len(parts) >= 3:   # design/hub/COLLECT.md: a recording the hub asked this labeler for
+            cid, rest = parts[1], parts[2:]
+            if rest == ["state"] and method == "POST":
+                hub.collects.report(worker_id, cid, self._parse(body))
+                return self._empty()
+            if rest == ["manifest"] and method == "POST":
+                return self._json(hub.collects.manifest(worker_id, cid, self._parse(body)))
+            if len(rest) == 2 and rest[0] == "blobs" and method == "PUT":
+                hub.collects.blob(worker_id, cid, rest[1], self.rfile, self._length())
+                return self._empty()
+            if rest == ["done"] and method == "POST":
+                return self._json(hub.collects.finish(worker_id, cid))
+            raise HubError(404, "no such route")
         if parts == ["status"] and method == "POST":
             hub.set_status(worker_id, self._parse(body))
             return self._empty()
@@ -662,6 +697,14 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["commands"] and method == "POST":
                 request = self._parse(body)
                 return self._json({"id": hub.queue_command(worker_id, request.get("name", ""), request.get("value", ""))})
+            if rest == ["collect"] and method == "POST":   # the screen's 가져오기: a record, and the command that asks the labeler
+                request = self._parse(body)
+                job = hub.collects.request(worker_id, request.get("recording"), request.get("name"))
+                hub.queue_command(worker_id, "collect", json.dumps({"job": job["id"], "recording": job["recording"]}))
+                return self._json(job)
+            if len(rest) == 3 and rest[0] == "collects" and rest[2] == "open" and method == "POST":
+                hub.opener(hub.collects.folder(worker_id, rest[1]))
+                return self._json({"ok": True})
             if len(rest) == 2 and rest[0] == "files" and method == "GET":
                 return self._json(hub.files_of(worker_id, rest[1]))
             if len(rest) == 3 and rest[0] == "files" and method == "GET":
@@ -679,6 +722,16 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise HubError(413, "body too large")
         return self.rfile.read(length) if length > 0 else b""
+
+    def _length(self):
+        """The body's length; none given is an empty body (WinHTTP sends no Content-Length for an empty PUT)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            raise HubError(400, "bad Content-Length")
+        return length
 
     def _token_hash(self):
         header = self.headers.get("Authorization", "")

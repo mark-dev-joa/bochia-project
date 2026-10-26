@@ -42,6 +42,23 @@ boccia-hub.cmd invite 홍길동
 이름은 코드가 정합니다(2026-10-21): 허브가 `GET /me`와 `/register`의 답으로 그 이름을 알려 주고, 앱이 보낸 이름은 보지 않습니다.
 같은 이름을 다시 초대하면 옛 코드는 더 쓰지 못합니다. 같은 이름이 PC 둘에서 붙으면 `홍길동@PC이름`으로 구분됩니다.
 
+## 촬영 가져오기 (2026-10-26, `design/hub/COLLECT.md`)
+
+허브 화면 → 작업자 → 진행 탭의 촬영 행에서 `가져오기`를 누르면, 그 작업자의 라벨러가 그 촬영의 확인한 이미지를 내보내(YOLO ·
+COCO 검출 · COCO 마스크, 작업자 PC의 프로젝트 `exports`에도 남음) 허브로 보냅니다. 허브는 `<저장소>\exports\<작업자>\<날짜-시각-지문>\`에
+라벨러의 내보내기와 같은 모양으로 놓고, 행에 `가져옴 · 시각`과 `열기`(이 PC의 탐색기), `다시`가 나옵니다. 내용은
+`exports\files\<sha256>`에 한 벌만 두므로(이미지는 하드링크) 다시 가져오면 바뀐 파일만 오고, 끊긴 뒤 다시 누르면 이미 온 것은
+건너뜁니다. 2분 넘게 소식이 없으면 `응답 없음`과 `다시`가 나옵니다. 2026-10-26 판보다 옛 라벨러는 촬영 ID를 보내지 않아 버튼이 없습니다.
+
+작업자 목록과 상세의 라벨러 버전 옆 `이전 버전`은 허브에 등록된 최신 라벨러와 다르다는 뜻입니다(툴팁에 최신 버전).
+작업자가 바탕 화면의 `Boccia Labeler` 바로가기로 다시 켜면 런처가 새 버전을 받습니다.
+
+- 제어 API: `POST /api/workers/<id>/collect {recording, name}`(기록을 만들고 라벨러에 명령 `collect`), `POST /api/workers/<id>/collects/<기록>/open`.
+  `GET /api/workers`의 작업자마다 `collects`(촬영별 마지막 기록)와 `release`(허브에 등록된 최신 라벨러 버전).
+- 앱 API(작업자 토큰, 자기 기록만): `POST /collect/<기록>/state {state, done, total, error}`, `POST /collect/<기록>/manifest {name, files}` →
+  `{missing}`, `PUT /collect/<기록>/blobs/<sha256>`(SHA-256과 크기를 확인), `POST /collect/<기록>/done` → `{folder}`.
+- 점검: `python tools/collect_check.py <프로젝트 복사본>`(임시 허브와 숨긴 라벨러로 요청부터 폴더까지), `python -m unittest hub.tests.test_collect`.
+
 ## 보기
 
 ```

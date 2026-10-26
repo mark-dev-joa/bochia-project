@@ -150,6 +150,16 @@ def register(storage, app, root, version=None):
     return {"manifest": manifest, "added_bytes": added, "hashed": hashed}
 
 
+def current_version(storage, app):
+    """The version string the hub sends, "" before the first registration; from the index alone (asked every refresh)."""
+    index = read_json(Path(storage) / "releases" / app / "index.json", {})
+    ident = index.get("current", "") if isinstance(index, dict) else ""
+    for entry in index.get("versions", []) if ident else []:
+        if isinstance(entry, dict) and entry.get("id") == ident:
+            return str(entry.get("version", ""))
+    return ""
+
+
 def current(storage, app):
     """The version the hub sends, or None before the first registration."""
     folder = Path(storage) / "releases" / app

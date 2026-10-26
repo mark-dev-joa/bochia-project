@@ -71,6 +71,33 @@ const last10Of = (worker) => { const p = progressOf(worker); return p && worker.
 const usesGpu = (worker) => worker.status && worker.status.device ? worker.status.device === "GPU" : !!(worker.device && worker.device.gpu);
 const project = (worker) => (worker.status && worker.status.project) || (worker.summary && worker.summary.project) || "—";   // the status has it once a project is open
 const head = (text) => (text || "").split(" · ")[0];
+// A labeler not on the version the hub sends (2026-10-26): the version, then 이전 버전 with the current one as its tip.
+const behind = (worker) => worker.app === "labeler" && !!worker.release && !!worker.version && worker.version !== worker.release;
+const versionHtml = (worker) => esc(shortVersion(worker.version)) + (behind(worker) ? ` <span class="old" title="최신 ${esc(shortVersion(worker.release))}">· 이전 버전</span>` : "");
+// A recording's 가져오기 (design/hub/COLLECT.md): the button, or the state of its newest request.
+function collectCell(worker, r) {
+  if (!r.id) return '<span class="take"></span>';   // a labeler from before 10-26 does not name its recordings
+  const job = (worker.collects || {})[r.id];
+  const ask = (label) => (worker.connected && r.reviewed > 0
+    ? `<button class="btn xs" data-act="collect" data-rec="${esc(r.id)}" data-name="${esc(r.name)}">${label}</button>` : "");
+  if (!job) return `<span class="take">${ask("가져오기")}</span>`;
+  const updated = localTime(job.updated);
+  const silent = updated && Date.now() - updated.getTime() > 120000;   // the labeler closed or the connection broke
+  if (job.state === "done") {
+    const finished = (job.finished || "").replace("T", " ");
+    const when = finished.slice(0, 10) === today() ? finished.slice(11, 16) : finished.slice(5, 10);   // today's time, else the day
+    return `<span class="take"><small class="done" title="${esc(job.folder || "")}">가져옴 · ${esc(when)}</small>`
+      + `<button class="btn xs" data-act="open" data-job="${esc(job.id)}">열기</button>${ask("다시")}</span>`;
+  }
+  if (job.state === "failed" || silent) {
+    const why = job.state === "failed" ? `실패${job.error ? " · " + esc(job.error) : ""}` : "응답 없음";
+    return `<span class="take"><small class="bad" title="${esc(job.error || "")}">${why}</small>${ask("다시")}</span>`;
+  }
+  const text = job.state === "requested" ? "요청함"
+    : job.state === "exporting" ? `내보내는 중 ${job.total ? Math.floor((100 * job.done) / job.total) : 0}%`
+    : `보내는 중 ${num(job.done)} / ${num(job.total)}`;
+  return `<span class="take"><small class="busy">${text}</small></span>`;
+}
 function ago(text) {
   const when = localTime(text);
   if (!when) return "";
@@ -116,7 +143,7 @@ function workersPage() {
       : `<b>떨어짐</b>${esc(hhmm(worker.last_seen))}`;
     const rate = worker.connected ? `${num(last10Of(worker))}장 / 10분` : "";
     return `<a class="row${worker.connected ? "" : " off"}" href="${workerLink(worker.id)}">
-      <div class="who"><span class="dot"></span><span><b class="cut">${esc(worker.worker)}</b><small>${esc(worker.pc)} · ${usesGpu(worker) ? "GPU" : "CPU"} · ${esc(shortVersion(worker.version))}</small></span></div>
+      <div class="who"><span class="dot"></span><span><b class="cut">${esc(worker.worker)}</b><small>${esc(worker.pc)} · ${usesGpu(worker) ? "GPU" : "CPU"} · ${versionHtml(worker)}</small></span></div>
       <span class="cut">${esc(project(worker))}</span>
       <div class="pg"><div class="l"><b>${num(p.reviewed)} / ${num(p.target)}</b><span>${rate}</span></div><span class="bar"><i class="${p.target && p.reviewed >= p.target ? "ok" : ""}" style="width:${width}%"></i></span></div>
       <div class="now"><b>${esc(now.main)}</b><small class="${now.warn ? "w" : ""}">${esc(now.sub)}</small></div>
@@ -160,11 +187,12 @@ function eventLine(event) {
 
 function workerHead(worker, tab) {
   const p = progressOf(worker);
-  const fact = (label, value, mono = false) => `<div class="f"><small>${label}</small><b class="${mono ? "mono" : ""}">${esc(value)}</b></div>`;
+  const factHtml = (label, html, mono = false) => `<div class="f"><small>${label}</small><b class="${mono ? "mono" : ""}">${html}</b></div>`;
+  const fact = (label, value, mono = false) => factHtml(label, esc(value), mono);
   const device = usesGpu(worker) ? `GPU${worker.device && worker.device.name ? " · " + shortGpu(worker.device.name) : ""}` : "CPU";
   return `<div class="crumb"><a href="#/workers">${icon("back")}작업자</a><span>›</span><b>${esc(worker.worker)}</b><span class="dot${worker.connected ? "" : " off"}" style="margin-left:4px"></span></div>
     <div class="who-big"><div class="facts">
-      ${fact("PC", worker.pc, true)}${fact("라벨러", shortVersion(worker.version), true)}${fact("실행 장치", device)}${fact("프로젝트", project(worker))}
+      ${fact("PC", worker.pc, true)}${factHtml("라벨러", versionHtml(worker), true)}${fact("실행 장치", device)}${fact("프로젝트", project(worker))}
       ${fact("진행", p ? `${num(p.reviewed)} / ${num(p.target)}` : "—", true)}${fact("지금", nowLine(worker).main)}
       ${fact("붙음", worker.connected && worker.registered ? `${hhmm(worker.registered)}부터` : "—", true)}
     </div></div>
@@ -186,7 +214,7 @@ function progressTab(worker) {
   const p = progressOf(worker);
   if (!p) return '<div class="card"><div class="empty">프로젝트 없음</div></div>';
   const recordings = p.recordings || [];
-  const rr = (r) => `<div class="rr"><span class="cut">${esc(r.name)}</span><span class="n"><b>${num(r.reviewed)}</b> / ${num(r.target)}</span><span class="bar"><i class="${r.target && r.reviewed >= r.target ? "ok" : ""}" style="width:${r.target ? Math.round((100 * r.reviewed) / r.target) : 0}%"></i></span></div>`;
+  const rr = (r) => `<div class="rr"><span class="cut">${esc(r.name)}</span><span class="n"><b>${num(r.reviewed)}</b> / ${num(r.target)}</span><span class="bar"><i class="${r.target && r.reviewed >= r.target ? "ok" : ""}" style="width:${r.target ? Math.round((100 * r.reviewed) / r.target) : 0}%"></i></span>${collectCell(worker, r)}</div>`;
   const days = p.days || [];
   const max = Math.max(1, ...days.map((d) => d.count || 0));
   const day = (d) => `<div class="day"><i style="height:${Math.round((100 * (d.count || 0)) / max)}%"></i><small>${esc((d.date || "").slice(-2))}</small><b>${num(d.count)}</b></div>`;
@@ -285,6 +313,16 @@ document.addEventListener("click", async (event) => {
   else if (act === "close") document.getElementById("dialog").innerHTML = "";
   else if (act === "make") makeInvite();
   else if (act === "copy") copyCode();
+  else if (act === "collect" || act === "open") {
+    const r = route();
+    const base = `/api/workers/${encodeURIComponent(r.id)}`;
+    target.disabled = true;
+    try {
+      if (act === "collect") await post(`${base}/collect`, { recording: target.dataset.rec, name: target.dataset.name });
+      else await post(`${base}/collects/${encodeURIComponent(target.dataset.job)}/open`, {});
+    } catch (error) { /* the row shows the state the hub has */ }
+    refresh();
+  }
   else if (act === "autostart" && webview) { state.autostart = !state.autostart; webview.postMessage({ type: "autostart", on: state.autostart }); render(); }
   else if (act === "stop") {
     if (Date.now() - state.stopArmed >= 3000) { state.stopArmed = Date.now(); render(); return; }

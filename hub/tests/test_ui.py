@@ -1,4 +1,6 @@
 """The hub screen (hub/ui) against a seeded hub, read back with headless Edge (design/hub/PLAN-2.md Task 4)."""
+import hashlib
+import io
 import json
 import shutil
 import tempfile
@@ -8,13 +10,16 @@ import urllib.request
 from pathlib import Path
 
 from hub.hub import Hub
+from hub.release import register
 from hub.tests.edge import EDGE, HeadlessEdge
 
 WORKER = urllib.parse.quote("홍길동@joonyeon")
 STATUS = {"page": "review", "text": "검수 · 촬영 03 · 프레임 0142", "device": "GPU",
           "scene": {"recording": "촬영 03", "index": 142}, "job": None, "error": "",
           "progress": {"target": 3869, "reviewed": 1214, "hold": 12, "propagated": 1302, "today": 412, "last10": 12,
-                       "recordings": [{"name": "촬영 01", "reviewed": 612, "target": 612}, {"name": "촬영 02", "reviewed": 4, "target": 604}],
+                       "recordings": [{"id": "rec01", "name": "촬영 01", "reviewed": 612, "target": 612},
+                                      {"id": "rec02", "name": "촬영 02", "reviewed": 4, "target": 604},
+                                      {"id": "rec03", "name": "촬영 03", "reviewed": 10, "target": 20}],
                        "days": [{"date": f"10-{day}", "count": count} for day, count in zip(range(14, 21), (0, 388, 520, 0, 410, 384, 412))]}}
 
 
@@ -80,6 +85,32 @@ class ScreenTest(unittest.TestCase):
         dom = self.dump(f"#/workers/{WORKER}/progress", "촬영 01")
         for text in ("촬영 01", "612 / 612", "4 / 604", "412", "1,302", "520"):
             self.assertIn(text, dom)
+
+    def test_progress_offers_collect_and_shows_its_state(self):   # design/hub/COLLECT.md
+        job = self.hub.collects.request("홍길동@joonyeon", "rec02", "촬영 02")
+        self.hub.collects.report("홍길동@joonyeon", job["id"], {"state": "uploading", "done": 1234, "total": 2265})
+        dom = self.dump(f"#/workers/{WORKER}/progress", "보내는 중")
+        self.assertIn("보내는 중 1,234 / 2,265", dom)
+        self.assertIn("가져오기", dom)   # 촬영 01: confirmed, not asked yet
+
+    def test_progress_shows_a_taken_recording(self):
+        job = self.hub.collects.request("홍길동@joonyeon", "rec03", "촬영 03")
+        digest = hashlib.sha256(b"{}").hexdigest()
+        self.hub.collects.manifest("홍길동@joonyeon", job["id"], {"name": "e1", "files": [{"path": "manifest.json", "size": 2, "sha256": digest}]})
+        self.hub.collects.blob("홍길동@joonyeon", job["id"], digest, io.BytesIO(b"{}"), 2)
+        self.hub.collects.finish("홍길동@joonyeon", job["id"])
+        dom = self.dump(f"#/workers/{WORKER}/progress", "가져옴")
+        self.assertIn("열기", dom)
+
+    def test_list_marks_an_older_labeler(self):   # 2026-10-26 "우리 붙어 있는 라벨러가 최신버전인지는 알수 있을까?"
+        tree = self.temp / "tree"
+        for path in ("labeler/boccia_labeler.exe", "labeler/BocciaLauncher.exe"):
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_bytes(path.encode())
+        register(self.temp / "store", "labeler", tree, "2026-10-21 16:33 · 0aef5e2")
+        dom = self.dump("#/workers", "이전 버전")
+        self.assertIn("10-20 09:12", dom)
+        self.assertIn("이전 버전", dom)
 
     def test_settings_has_shutdown_and_storage(self):
         dom = self.dump("#/settings", str(self.temp / "store"))
