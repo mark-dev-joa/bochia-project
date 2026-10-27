@@ -1,5 +1,6 @@
 #include "native_labeler_app.hpp"
 #include "native_labeler_theme.hpp"
+#include "app_shell.hpp"
 #include "labeler_util.hpp"
 #include "labeler_detector.hpp"
 #include "model_paths.hpp"
@@ -19,45 +20,11 @@
 namespace boccia::labeler {
 namespace fs = std::filesystem;
 namespace {
-std::vector<fs::path> pick(const wchar_t* title, bool folders, bool multiple = false, const COMDLG_FILTERSPEC* filter = nullptr) {
-    const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    IFileOpenDialog* dialog = nullptr; std::vector<fs::path> paths;
-    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
-        DWORD options = 0; dialog->GetOptions(&options);
-        dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | (folders ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST) | (multiple ? FOS_ALLOWMULTISELECT : 0));
-        dialog->SetTitle(title);
-        const COMDLG_FILTERSPEC images[] = {{L"이미지", L"*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff"}};
-        if (!folders) dialog->SetFileTypes(1, filter ? filter : images);
-        if (SUCCEEDED(dialog->Show(static_cast<HWND>(ImGui::GetWindowViewport()->PlatformHandleRaw)))) {
-            IShellItemArray* items = nullptr;
-            if (SUCCEEDED(dialog->GetResults(&items))) {
-                DWORD count = 0; items->GetCount(&count);
-                for (DWORD i = 0; i < count; ++i) {
-                    IShellItem* item = nullptr; if (FAILED(items->GetItemAt(i, &item))) continue;
-                    PWSTR path = nullptr; if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) { paths.emplace_back(path); CoTaskMemFree(path); } item->Release();
-                }
-                items->Release();
-            }
-        }
-        dialog->Release();
-    }
-    if (SUCCEEDED(initialized)) CoUninitialize();
-    return paths;
-}
 fs::path recentFile() { wchar_t location[32768]{}; GetEnvironmentVariableW(L"LOCALAPPDATA", location, 32768); return fs::path(location) / "Boccia/labeler-projects.json"; }
 // The GPU can run here: the CUDA build of ONNX Runtime beside the program and a CUDA runtime it finds (yolo_detector.hpp).
 bool gpuReady() {
     wchar_t module[32768]{}; GetModuleFileNameW(nullptr, module, 32768);
     return !yoloCudaRuntime().empty() && fs::is_regular_file(fs::path(module).parent_path() / "onnxruntime_providers_cuda.dll");
-}
-fs::path defaultProjectLocation() {
-    PWSTR documents=nullptr;
-    if(FAILED(SHGetKnownFolderPath(FOLDERID_Documents,0,nullptr,&documents)))throw std::runtime_error("기본 문서 폴더를 찾지 못했습니다. 저장 위치를 선택하세요.");
-    fs::path result=fs::path(documents)/"Boccia Projects";CoTaskMemFree(documents);
-    // Documents kept by OneDrive (2026-10-19): the label file is written on every confirmation and the sync client holds
-    // it each time, so the projects go on the local disk instead.
-    if(utf8(result).find("OneDrive")!=std::string::npos)result=fs::path(L"C:\\Boccia Projects");
-    return result;
 }
 void setLocation(char* buffer,size_t capacity,const fs::path& path){const auto value=utf8(path);if(value.size()>=capacity)throw std::runtime_error("저장 위치 경로가 너무 깁니다.");std::copy(value.begin(),value.end(),buffer);buffer[value.size()]=0;}
 std::string sizeLabel(uint64_t bytes) {
@@ -67,16 +34,6 @@ std::string sizeLabel(uint64_t bytes) {
     else std::snprintf(text, sizeof text, "%.0f KB", std::max(1.0, double(bytes) / 1024));
     return text;
 }
-// A path or name that keeps its end when it does not fit: the last folder names the project.
-std::string tailFit(const std::string& value, float width, float size, ImFont* font) {
-    if (theme::extent(value, size, font).x <= width) return value;
-    for (size_t start = 1; start < value.size(); ++start) {
-        if ((value[start] & 0xC0) == 0x80) continue;   // inside a UTF-8 character
-        const std::string tail = "…" + value.substr(start);
-        if (theme::extent(tail, size, font).x <= width) return tail;
-    }
-    return "…";
-}
 // The detector a new project drafts with when nothing else is chosen: the newest full-frame YOLO model in the first models
 // folder that has one (beside the program, bin/release/models, then the repository). ROI, fp16 and raw exports are for the
 // tracker and are skipped.
@@ -85,14 +42,6 @@ fs::path defaultDraftModel(const fs::path& repository) {
     for (const auto& root : boccia::modelRoots(fs::path(module).parent_path(), repository / "data"))
         if (auto best = boccia::latestDetector(root / "boccia"); !best.empty()) return best;
     return {};
-}
-// "오늘 21:16" for today, otherwise the month and day.
-std::string whenOpened(int64_t seconds) {
-    if (seconds <= 0) return {};
-    const time_t stamp = time_t(seconds), now = std::time(nullptr); tm local{}, today{}; localtime_s(&local, &stamp); localtime_s(&today, &now);
-    char text[16]{};
-    if (local.tm_year == today.tm_year && local.tm_yday == today.tm_yday) { std::strftime(text, sizeof text, "%H:%M", &local); return std::string("오늘 ") + text; }
-    std::strftime(text, sizeof text, "%m-%d", &local); return text;
 }
 }
 bool Application::imageScene() const {
@@ -174,19 +123,19 @@ void Application::openProject(const fs::path& given) {
         result.engine = std::move(engine); result.configuration = std::make_shared<Configuration>(std::move(next)); return result;
     }, [this](JobResult result) { activateProject(std::move(result)); });
 }
-void Application::chooseProject() { const auto paths = pick(L"Boccia Labeler 프로젝트 폴더 열기", true); if (!paths.empty()) openProject(paths.front()); }
+void Application::chooseProject() { const auto paths = ui::pick(L"Boccia Labeler 프로젝트 폴더 열기", true); if (!paths.empty()) openProject(paths.front()); }
 void Application::beginCreateProject(){
     projectName_[0]=0;createProjectError_.clear();creationPopupSize_={};deviceGpu_=modelsOnGpu();
     const auto model=defaultDraftModel(config_.root);draftSeeds_=model.empty()?1:0;draftModel_[0]=0;
     if(!model.empty()){try{setLocation(draftModel_,sizeof draftModel_,model);}catch(...){draftSeeds_=1;}}
-    if(!projectLocation_[0]){try{setLocation(projectLocation_,sizeof projectLocation_,defaultProjectLocation());}catch(const std::exception& error){createProjectError_=error.what();}}
+    if(!projectLocation_[0]){try{setLocation(projectLocation_,sizeof projectLocation_,ui::documentsFolder(L"Boccia Projects"));}catch(const std::exception& error){createProjectError_=error.what();}}
     createProjectWanted_=true;
 }
 void Application::showNewProjectForCapture(const fs::path& parent,const std::string& name){
     beginCreateProject();if(!parent.empty())setLocation(projectLocation_,sizeof projectLocation_,parent);
     if(name.size()>=sizeof projectName_)throw std::runtime_error("프로젝트 이름이 너무 깁니다.");std::copy(name.begin(),name.end(),projectName_);projectName_[name.size()]=0;
 }
-void Application::chooseProjectLocation(){const auto paths=pick(L"프로젝트 저장 위치 선택",true);if(!paths.empty()){try{setLocation(projectLocation_,sizeof projectLocation_,paths.front());createProjectError_.clear();}catch(const std::exception& error){createProjectError_=error.what();}}}
+void Application::chooseProjectLocation(){const auto paths=ui::pick(L"프로젝트 저장 위치 선택",true);if(!paths.empty()){try{setLocation(projectLocation_,sizeof projectLocation_,paths.front());createProjectError_.clear();}catch(const std::exception& error){createProjectError_=error.what();}}}
 void Application::closeProject(){
     if(!prepareProjectChange([this]{closeProject();}))return;
     logLine("프로젝트 닫기 · "+(workspace_.empty()?std::string("기존 라벨 작업"):workspaceName_));
@@ -220,8 +169,7 @@ void Application::createProject() {
     });
 }
 void Application::chooseDraftModel() {
-    const COMDLG_FILTERSPEC filter[] = {{L"ONNX 모델", L"*.onnx"}};
-    const auto paths = pick(L"YOLO 모델 파일 선택", false, false, filter);
+    const auto paths = ui::pick(L"YOLO 모델 파일 선택", false, false, L"ONNX 모델", L"*.onnx");
     if (paths.empty()) return;
     try { setLocation(draftModel_, sizeof draftModel_, paths.front()); draftSeeds_ = 0; } catch (const std::exception& error) { createProjectError_ = settingsError_ = error.what(); }
 }
@@ -239,7 +187,7 @@ void Application::draftField(float width) {
         draw->AddRectFilled(at, {at.x + boxWidth, at.y + 36}, theme::bg0, 7); draw->AddRect(at, {at.x + boxWidth, at.y + 36}, hovered ? theme::text3 : theme::line2, 7);
         theme::icon(draw, theme::Icon::File, {at.x + 18, at.y + 18}, 13, on ? theme::text2 : theme::text3);
         const std::string file = chosen ? utf8(fromUtf8(draftModel_).filename()) : "모델 파일을 고르세요";
-        theme::write(draw, {at.x + 32, at.y + 18 - theme::caption / 2}, on && chosen ? theme::text : theme::text3, tailFit(file, boxWidth - 44, theme::caption, theme::mono), theme::caption, theme::mono);
+        theme::write(draw, {at.x + 32, at.y + 18 - theme::caption / 2}, on && chosen ? theme::text : theme::text3, ui::tailFit(file, boxWidth - 44, theme::caption, theme::mono), theme::caption, theme::mono);
         if (hovered && chosen) ImGui::SetTooltip("%s", utf8(fromUtf8(draftModel_).make_preferred()).c_str());
     }
     ImGui::SameLine(0, 8);
@@ -309,8 +257,8 @@ void Application::saveProjectSettings() {
         message_ = result.data.at("seeds") == "yolo" ? "초안 후보를 YOLO 모델로 정했습니다." : "초안 후보를 원형 검출로 정했습니다.";
     });
 }
-void Application::importData() { const auto paths = pick(L"임포트할 이미지 선택", false, true); if (!paths.empty()) importPaths(paths); }
-void Application::chooseImportFolder() { const auto paths = pick(L"임포트할 촬영·이미지 폴더 선택", true, true); if (!paths.empty()) importPaths(paths); }
+void Application::importData() { const auto paths = ui::pick(L"임포트할 이미지 선택", false, true); if (!paths.empty()) importPaths(paths); }
+void Application::chooseImportFolder() { const auto paths = ui::pick(L"임포트할 촬영·이미지 폴더 선택", true, true); if (!paths.empty()) importPaths(paths); }
 void Application::droppedFiles(std::vector<fs::path> files) {
     try {
     if (files.size() == 1 && fs::is_regular_file(workspaceRoot(files.front()) / "boccia-project.json")) { openProject(files.front()); return; }
@@ -503,20 +451,10 @@ void Application::importStateForCapture(const std::string& state) {
 float Application::projectControls() {
     if (!projectOpened()) return 0;
     const std::string name = workspace_.empty() ? std::string("기존 라벨 작업") : workspaceName_, current = utf8(workspace_.empty() ? config_.project : workspace_);
-    auto draw = ImGui::GetWindowDrawList(); const ImVec2 at = ImGui::GetCursorScreenPos();
-    const float nameWidth = std::min(220.f, theme::extent(name, theme::base, theme::bold).x), width = 34 + nameWidth + 32, height = 30;
-    const ImVec2 end{at.x + width, at.y + height};
-    ImGui::BeginDisabled(busy());
-    const bool clicked = ImGui::InvisibleButton("##projectButton", {width, height}), hovered = ImGui::IsItemHovered();
-    ImGui::EndDisabled();
+    bool clicked = false;
+    const float width = ui::projectButton(name, current, !busy(), &clicked);
     if (clicked) ImGui::OpenPopup("##projectMenu");
-    if (hovered) ImGui::SetTooltip("%s", current.c_str());
-    draw->AddRectFilled(at, end, hovered ? theme::bg3 : theme::bg2, 7); draw->AddRect(at, end, theme::line2, 7);
-    draw->AddRectFilled({at.x + 6, at.y + 5}, {at.x + 26, at.y + 25}, theme::accentSoft, 5);
-    theme::icon(draw, theme::Icon::Folder, {at.x + 16, at.y + 15}, 12, theme::accent);
-    theme::write(draw, {at.x + 34, at.y + 15 - theme::base / 2}, theme::text, tailFit(name, nameWidth, theme::base, theme::bold), theme::base, theme::bold);
-    theme::icon(draw, theme::Icon::Down, {end.x - 16, at.y + 15}, 9, theme::text3);
-    ImGui::SetNextWindowPos({at.x, end.y + 4});
+    ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 4});
     ImGui::SetNextWindowSizeConstraints({240, 0}, {FLT_MAX, FLT_MAX});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {6, 6}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 4}); ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 8);
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(theme::line2));
@@ -544,73 +482,23 @@ float Application::projectControls() {
 }
 // Before a project is open: the mark, the two ways in and the recent projects (design/labeler-v3 welcome.png).
 void Application::welcomePage(){
-    auto draw=ImGui::GetWindowDrawList();
-    const ImVec2 origin=ImGui::GetCursorScreenPos(),available=ImGui::GetContentRegionAvail();
-    draw->AddRectFilled(origin,{origin.x+available.x,origin.y+available.y},theme::bg0);
-    const float width=std::min(620.f,available.x-48),rowHeight=62;
-    const int count=int(recentProjects_.size()),shown=std::min(count,6);
-    const float listHeight=shown*rowHeight+2,total=40+28+44+(shown?28+24+listHeight:0)+40;
-    const float x=origin.x+std::floor((available.x-width)/2);
-    float y=origin.y+std::max(32.f,std::floor((available.y-total)/2));
-    draw->AddRectFilled({x,y},{x+40,y+40},theme::accent,12);   // the mark, as on the program icon
-    draw->AddCircleFilled({x+20,y+20},8,theme::rgb(0x1b64da));draw->AddCircleFilled({x+20,y+20},4,theme::rgb(0xffffff));
-    theme::write(draw,{x+54,y+20-11},theme::text,"Boccia Labeler",22,theme::bold);
-    y+=40+28;
-    const float half=std::floor((width-10)/2);
-    ImGui::SetCursorScreenPos({x,y});
-    if(theme::button("새 프로젝트",{half,44},true,theme::Icon::Plus,!busy()))later_=[this]{beginCreateProject();};
-    ImGui::SetCursorScreenPos({x+width-half,y});
-    if(theme::button("폴더에서 열기",{half,44},false,theme::Icon::Folder,!busy()))later_=[this]{chooseProject();};
-    y+=44;
-    if(shown){
-        y+=28;
-        theme::write(draw,{x,y},theme::text2,"최근 프로젝트",theme::caption,theme::bold);
-        const std::string number=std::to_string(count)+"개";
-        theme::write(draw,{x+width-theme::extent(number,theme::caption).x,y},theme::text3,number,theme::caption);
-        y+=24;
-        ImGui::SetCursorScreenPos({x,y});
-        ImGui::PushStyleColor(ImGuiCol_ChildBg,ImGui::ColorConvertU32ToFloat4(theme::bg1));ImGui::PushStyleColor(ImGuiCol_Border,ImGui::ColorConvertU32ToFloat4(theme::line));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,10);ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
-        ImGui::BeginChild("##recentProjects",{width,listHeight},ImGuiChildFlags_Borders,count>6?0:ImGuiWindowFlags_NoScrollbar);
-        auto list=ImGui::GetWindowDrawList();
-        for(int i=0;i<count;++i){
-            const auto& recent=recentProjects_[i];
-            const auto path=recent.value("path",""),name=recent.value("name","프로젝트");
-            const ImVec2 row=ImGui::GetCursorScreenPos();const float rowWidth=ImGui::GetContentRegionAvail().x;
-            ImGui::PushID(i);ImGui::BeginDisabled(busy());
-            if(ImGui::InvisibleButton("##recent",{rowWidth,rowHeight}))later_=[this,path]{openProject(fromUtf8(path));};
-            const bool hovered=ImGui::IsItemHovered();ImGui::EndDisabled();ImGui::PopID();
-            if(hovered){list->AddRectFilled(row,{row.x+rowWidth,row.y+rowHeight},theme::bg2);ImGui::SetTooltip("%s",path.c_str());}
-            if(i+1<count)list->AddLine({row.x,row.y+rowHeight-.5f},{row.x+rowWidth,row.y+rowHeight-.5f},theme::line);
-            list->AddRectFilled({row.x+14,row.y+15},{row.x+46,row.y+47},theme::bg3,8);
-            theme::icon(list,theme::Icon::Folder,{row.x+30,row.y+31},15,theme::text2);
-            theme::icon(list,theme::Icon::Right,{row.x+rowWidth-20,row.y+31},10,theme::text3);
-            // The review progress as a pill, and when the project was last open.
-            const bool legacy=recent.value("legacy",false);const int targets=recent.value("targets",-1),reviewed=recent.value("reviewed",0);
-            std::string pill;ImU32 ink=theme::text2,fill=0;
-            if(legacy){pill="이전 형식";if(targets>=0)pill+=" · 검수 "+grouped(reviewed)+" / "+grouped(targets);ink=theme::hold;fill=theme::holdSoft;}
-            else if(targets>0){pill="검수 "+grouped(reviewed)+" / "+grouped(targets);ink=theme::ok;fill=theme::okSoft;}
-            else if(targets==0)pill="자료 없음";
-            const std::string when=whenOpened(recent.value("opened",int64_t(0)));
-            const float edge=row.x+rowWidth-38;float used=0;
-            if(!pill.empty()){
-                const float pw=theme::extent(pill,theme::caption).x+18;used=pw;
-                const ImVec2 a{edge-pw,row.y+11},b{edge,row.y+31};
-                if(fill)list->AddRectFilled(a,b,fill,10);else list->AddRect(a,b,theme::line2,10);
-                theme::write(list,{a.x+9,a.y+10-theme::caption/2},ink,pill,theme::caption);
-            }
-            if(!when.empty()){const std::string text="마지막 작업 "+when;const float tw=theme::extent(text,theme::tiny).x;used=std::max(used,tw);theme::write(list,{edge-tw,row.y+37},theme::text3,text,theme::tiny);}
-            const float room=edge-used-16-(row.x+58);
-            theme::write(list,{row.x+58,row.y+13},theme::text,tailFit(name,room,theme::base,theme::bold),theme::base,theme::bold);
-            theme::write(list,{row.x+58,row.y+35},theme::text3,tailFit(path,room,theme::caption,theme::mono),theme::caption,theme::mono);
-        }
-        ImGui::EndChild();ImGui::PopStyleVar(2);ImGui::PopStyleColor(2);
-        y+=listHeight;
+    // The review progress as a pill, and when the project was last open.
+    std::vector<ui::RecentRow> rows;
+    for(const auto& recent:recentProjects_){
+        ui::RecentRow row{recent.value("name","프로젝트"),recent.value("path",""),"",theme::text2,0,recent.value("opened",int64_t(0))};
+        const bool legacy=recent.value("legacy",false);const int targets=recent.value("targets",-1),reviewed=recent.value("reviewed",0);
+        if(legacy){row.pill="이전 형식";if(targets>=0)row.pill+=" · 검수 "+grouped(reviewed)+" / "+grouped(targets);row.pillInk=theme::hold;row.pillFill=theme::holdSoft;}
+        else if(targets>0){row.pill="검수 "+grouped(reviewed)+" / "+grouped(targets);row.pillInk=theme::ok;row.pillFill=theme::okSoft;}
+        else if(targets==0)row.pill="자료 없음";
+        rows.push_back(std::move(row));
     }
-    y+=18;
-    if(busy()){theme::spinner(draw,{x+7,y+8},6,theme::accent);theme::write(draw,{x+22,y+8-theme::caption/2},theme::text2,busyLabel_,theme::caption);}
-    else{theme::icon(draw,theme::Icon::Download,{x+7,y+8},13,theme::text3);theme::write(draw,{x+22,y+8-theme::caption/2},theme::text3,"프로젝트 폴더를 끌어 놓아 열기",theme::caption);}
-    ImGui::SetCursorScreenPos(origin);ImGui::Dummy(available);
+    int chosen=-1;
+    switch(ui::welcome({"Boccia Labeler","새 프로젝트","프로젝트 폴더를 끌어 놓아 열기",theme::accent,theme::rgb(0x1b64da),busy(),busyLabel_},rows,&chosen)){
+    case ui::WelcomeAction::Create:later_=[this]{beginCreateProject();};break;
+    case ui::WelcomeAction::Open:later_=[this]{chooseProject();};break;
+    case ui::WelcomeAction::Recent:later_=[this,path=rows[chosen].path]{openProject(fromUtf8(path));};break;
+    case ui::WelcomeAction::None:break;
+    }
 }
 void Application::projectPopups() {
     // New project: the name, where it goes and the folder that will be made (design/labeler-v3 newproject.png).
@@ -629,13 +517,8 @@ void Application::projectPopups() {
         draftField(full);
         deviceField(full);
         ImGui::Dummy({0, 2});
-        auto draw = ImGui::GetWindowDrawList(); const ImVec2 at = ImGui::GetCursorScreenPos();
-        draw->AddRectFilled(at, {at.x + full, at.y + 56}, theme::bg2, 8); draw->AddRect(at, {at.x + full, at.y + 56}, theme::line, 8);
-        theme::icon(draw, theme::Icon::Folder, {at.x + 22, at.y + 28}, 14, theme::text3);
-        theme::write(draw, {at.x + 40, at.y + 10}, theme::text2, "만들 폴더", theme::caption);
-        const std::string destination = projectName_[0] ? utf8(fromUtf8(projectLocation_) / fromUtf8(projectName_)) : "—";
-        theme::write(draw, {at.x + 40, at.y + 30}, projectName_[0] ? theme::text : theme::text3, tailFit(destination, full - 56, theme::caption, theme::mono), theme::caption, theme::mono);
-        ImGui::Dummy({full, 56});
+        ui::destinationBox(full, projectName_[0] ? utf8(fromUtf8(projectLocation_) / fromUtf8(projectName_)) : std::string());
+        auto draw = ImGui::GetWindowDrawList();
         if (!createProjectError_.empty()) {
             const ImVec2 line = ImGui::GetCursorScreenPos();
             theme::warning(draw, {line.x + 7, line.y + 9}, 13, theme::warn);
@@ -706,8 +589,8 @@ void Application::projectPopups() {
             ImFont* rightFont = numeric ? theme::mono : nullptr;
             const float rightWidth = right.empty() ? 0 : theme::extent(right, theme::caption, rightFont).x;
             const float room = w - left - 26 - 24 - rightWidth;
-            theme::write(list, {at.x + left + 26, at.y + 10}, nameColor, tailFit(name, room, theme::base, nullptr), theme::base);
-            theme::write(list, {at.x + left + 26, at.y + 30}, theme::text3, tailFit(sub, room, theme::caption, nullptr), theme::caption);
+            theme::write(list, {at.x + left + 26, at.y + 10}, nameColor, ui::tailFit(name, room, theme::base, nullptr), theme::base);
+            theme::write(list, {at.x + left + 26, at.y + 30}, theme::text3, ui::tailFit(sub, room, theme::caption, nullptr), theme::caption);
             if (!right.empty()) theme::write(list, {at.x + w - 14 - rightWidth, at.y + rowHeight / 2 - theme::caption / 2}, rightColor, right, theme::caption, rightFont);
             return at;
         };
@@ -765,7 +648,7 @@ void Application::projectPopups() {
             const std::string title = item >= 0 && item < int(status->titles.size()) ? status->titles[size_t(item)] : std::string();
             const std::string amount = !total ? std::string() : copying ? sizeLabel(done) + " / " + sizeLabel(total) : grouped(int(done)) + " / " + grouped(int(total));
             const float amountWidth = amount.empty() ? 0 : theme::extent(amount, theme::caption, theme::mono).x;
-            theme::write(draw, at, theme::text2, tailFit(title.empty() ? phase : title + " · " + phase, full - amountWidth - 16, theme::caption, nullptr), theme::caption);
+            theme::write(draw, at, theme::text2, ui::tailFit(title.empty() ? phase : title + " · " + phase, full - amountWidth - 16, theme::caption, nullptr), theme::caption);
             if (!amount.empty()) theme::write(draw, {at.x + full - amountWidth, at.y}, theme::text2, amount, theme::caption, theme::mono);
             ImGui::Dummy({full, 24});
             beginList(int(status->items.size()));
@@ -793,7 +676,7 @@ void Application::projectPopups() {
             { std::lock_guard guard(status->lock); phase = status->phase; done = status->done; total = status->total; }
             const ImVec2 at = ImGui::GetCursorScreenPos();
             theme::spinner(draw, {at.x + 7, at.y + 9}, 6, theme::accent);
-            theme::write(draw, {at.x + 22, at.y + 1}, theme::text, tailFit(phase, full - 22 - 160, theme::base, nullptr), theme::base);
+            theme::write(draw, {at.x + 22, at.y + 1}, theme::text, ui::tailFit(phase, full - 22 - 160, theme::base, nullptr), theme::base);
             const std::string amount = total ? grouped(int(done)) + " / " + grouped(int(total)) : "";
             if (!amount.empty()) theme::write(draw, {at.x + full - theme::extent(amount, theme::caption, theme::mono).x, at.y + 2}, theme::text2, amount, theme::caption, theme::mono);
             ImGui::Dummy({full, 20});
@@ -945,8 +828,8 @@ void Application::preparePage() {
                 if (started.is_string()) sub += " · " + started.get<std::string>();
             }
             const float room = sceneX - 88 - 16;
-            theme::write(draw, {x0 + 88, y + 13}, theme::text, tailFit(recording.value("title", recording.value("name", "")), room, theme::base, nullptr), theme::base);
-            theme::write(draw, {x0 + 88, y + 34}, theme::text3, tailFit(sub, room, theme::caption, nullptr), theme::caption);
+            theme::write(draw, {x0 + 88, y + 13}, theme::text, ui::tailFit(recording.value("title", recording.value("name", "")), room, theme::base, nullptr), theme::base);
+            theme::write(draw, {x0 + 88, y + 34}, theme::text3, ui::tailFit(sub, room, theme::caption, nullptr), theme::caption);
             theme::write(draw, {x0 + sceneX, y + rowHeight / 2 - theme::base / 2}, theme::text, grouped(count.scenes), theme::base, theme::mono);
             theme::write(draw, {x0 + imageX, y + rowHeight / 2 - theme::base / 2}, theme::text, grouped(count.images), theme::base, theme::mono);
             theme::write(draw, {x0 + reviewX, y + 14}, theme::text, grouped(count.reviewed) + " / " + grouped(count.scenes), theme::base, theme::mono);

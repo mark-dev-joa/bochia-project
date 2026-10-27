@@ -1,6 +1,7 @@
 #include "native_labeler_app.hpp"
 #include "labeler_log.hpp"
 #include "native_labeler_theme.hpp"
+#include "app_shell.hpp"
 #include "labeler_assist.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
@@ -1122,11 +1123,7 @@ void Application::topBar() {
     ImGui::Dummy({width,height});const ImVec2 after=ImGui::GetCursorScreenPos();auto draw=ImGui::GetWindowDrawList();
     draw->AddRectFilled(origin,{origin.x+width,origin.y+height},theme::bg1);
     draw->AddLine({origin.x,origin.y+height-.5f},{origin.x+width,origin.y+height-.5f},theme::line);
-    const ImVec2 mark{origin.x+21,origin.y+24};   // a ring around a dot, as on the program icon
-    draw->AddCircleFilled(mark,7,theme::accent);draw->AddCircle(mark,5.1f,theme::bg1,0,2.2f);
-    const char* app=config_.training?"Boccia Trainer":"Boccia Labeler";
-    theme::write(draw,{origin.x+35,origin.y+24-7},theme::text,app,14,theme::bold);
-    float x=origin.x+35+theme::extent(app,14,theme::bold).x+14;
+    float x=ui::brand(draw,origin,config_.training?"Boccia Trainer":"Boccia Labeler",theme::accent);
     if(!projectOpened()){ImGui::SetCursorScreenPos(after);return;}
     draw->AddLine({x+.5f,origin.y+13},{x+.5f,origin.y+35},theme::line2);x+=14;
     ImGui::SetCursorScreenPos({x,origin.y+9});x+=projectControls()+18;

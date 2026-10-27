@@ -116,11 +116,18 @@ add_custom_command(TARGET boccia_calibration POST_BUILD
 add_library(native_labeler_model src/native_labeler_model.cpp src/native_labeler_view.cpp)
 target_include_directories(native_labeler_model PUBLIC src ${OpenCV_INCLUDE_DIRS} "${DEPENDENCY_ROOT}/nlohmann/include")
 target_link_libraries(native_labeler_model PUBLIC ${OpenCV_LIBS})
+# The theme and start-screen pieces the Labeler and the Trainer share (design/trainer/PLAN-2.md decision 1).
+add_library(app_ui STATIC src/native_labeler_theme.cpp src/app_shell.cpp)
+target_link_libraries(app_ui PUBLIC native_labeler_model imgui ole32 shell32)
+target_compile_definitions(app_ui PRIVATE GLFW_INCLUDE_NONE NOMINMAX)
+if(MSVC)
+  target_compile_options(app_ui PRIVATE /utf-8 /W4)
+endif()
 # The build time and git hash the programs report (--version, the hub): cmake/build_info.cmake regenerates build_stamp.hpp at every build.
 add_custom_target(build_info ALL COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/build_stamp.hpp -DSRC=${CMAKE_SOURCE_DIR} -P ${CMAKE_SOURCE_DIR}/cmake/build_info.cmake
   BYPRODUCTS ${CMAKE_BINARY_DIR}/build_stamp.hpp)
-add_executable(boccia_labeler WIN32 src/native_labeler_main.cpp src/native_labeler_app.cpp src/native_labeler_theme.cpp src/native_labeler_review.cpp src/native_labeler_pages.cpp)
-target_link_libraries(boccia_labeler PRIVATE labeler_engine hub_client imgui opengl32 shell32)
+add_executable(boccia_labeler WIN32 src/native_labeler_main.cpp src/native_labeler_app.cpp src/native_labeler_review.cpp src/native_labeler_pages.cpp)
+target_link_libraries(boccia_labeler PRIVATE labeler_engine app_ui hub_client imgui opengl32 shell32)
 target_sources(boccia_labeler PRIVATE src/native_labeler_hub.cpp)
 target_compile_definitions(boccia_labeler PRIVATE GLFW_INCLUDE_NONE NOMINMAX
   BOCCIA_LABELER_ROOT="${CMAKE_SOURCE_DIR}")
