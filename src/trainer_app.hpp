@@ -1,0 +1,77 @@
+#pragma once
+// The Boccia Trainer window (design/trainer/DESIGN.md, PLAN-2.md): the start screen, the 자료 tab and the 학습 tab, drawn
+// with the labeler's theme and start-screen pieces (app_shell.hpp). The calculations live in trainer_core.
+#include "app_shell.hpp"
+#include "hub_client.hpp"
+#include "trainer_jobs.hpp"
+#include "trainer_project.hpp"
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace boccia::trainer {
+struct Config {
+    std::filesystem::path open;          // --project: open at start
+    std::filesystem::path recent;        // the recent list; empty: none
+    bool rememberRecent = true;          // false in hidden checks: the list is read, never written
+    std::string fakeJobs;                // "", "running", "result", "empty"
+    hub::Gpu gpu;
+    std::filesystem::path location;      // where a new project goes by default; empty: Documents\Boccia Training
+};
+enum class Tab { Data, Train };
+class App {
+public:
+    explicit App(Config config);
+    void tick();
+    void draw();                                                    // the whole window, every frame
+    void dropped(std::vector<std::filesystem::path> paths);         // GLFW drop: a project on the start screen, exports on 자료
+    bool canClose() const;                                          // false while a job runs
+    bool idle() const;                                              // no popup is being opened, nothing queued
+    const std::string& error() const;
+    // hidden checks
+    void showForCapture(const std::string& view);                   // welcome | new-project | data | run | result
+    bool selfCheckStep(const std::string& which, int step);         // false when done; throws on a failed check
+    ImVec2 itemCenter(const std::string& label) const;              // centre of a button drawn last frame, for the input queue
+    bool projectOpen() const { return project_.has_value(); }
+private:
+    // project
+    void openProject(const std::filesystem::path& folder);
+    void closeProject();
+    void chooseProject();
+    void beginCreate();
+    void createProject();
+    void chooseLocation();
+    void remember();
+    // drawing
+    void topBar();
+    void statusBar();
+    void welcomePage();
+    void projectPopups();
+    void errorOverlay();
+    void mark(const std::string& label);                            // keeps the last item's centre for itemCenter
+    // input queue of the hidden checks
+    void click(const std::string& label);
+    void press(ImGuiKey key);
+
+    Config config_;
+    std::optional<TrainingProject> project_;
+    Tab tab_ = Tab::Data;
+    Json recent_ = Json::array();
+    std::string error_;
+    std::function<void()> later_;
+    // new project dialog
+    bool createWanted_ = false, dialogShown_ = false;   // dialogShown_: the dialog was drawn last frame
+    char name_[256]{}, location_[1024]{};
+    std::string createError_;
+    // hidden checks
+    std::map<std::string, ImVec2> centers_, drawing_;
+    int waitFrames_ = 0, frames_ = 0;          // frames_: drawn so far; nothing is idle before the first frames
+    std::optional<ImGuiKey> keyUp_;
+    bool mouseUp_ = false;
+    std::filesystem::path checkFolder_;
+};
+}

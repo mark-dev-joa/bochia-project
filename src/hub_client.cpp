@@ -179,23 +179,24 @@ std::string hostName() {
     return "pc";
 }
 
-std::string gpuName() {
+Gpu gpu() {
     IDXGIFactory1* factory = nullptr;
     if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) return {};
-    std::string first, nvidia;
+    Gpu first, nvidia;
     IDXGIAdapter1* adapter = nullptr;
     for (UINT index = 0; factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index) {
         DXGI_ADAPTER_DESC1 description{};
         if (SUCCEEDED(adapter->GetDesc1(&description)) && !(description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-            const std::string name = narrow(description.Description);
-            if (first.empty()) first = name;
-            if (description.VendorId == 0x10DE && nvidia.empty()) nvidia = name;
+            const Gpu found{narrow(description.Description), uint64_t(description.DedicatedVideoMemory), description.VendorId == 0x10DE};
+            if (first.name.empty()) first = found;
+            if (found.nvidia && nvidia.name.empty()) nvidia = found;
         }
         adapter->Release();
     }
     factory->Release();
-    return nvidia.empty() ? first : nvidia;
+    return nvidia.name.empty() ? first : nvidia;
 }
+std::string gpuName() { return gpu().name; }
 
 std::string accountName() {
     wchar_t name[256];

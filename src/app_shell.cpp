@@ -89,7 +89,7 @@ float projectButton(const std::string& name, const std::string& tooltip, bool en
     return width;
 }
 
-WelcomeAction welcome(const WelcomeSpec& spec, const std::vector<RecentRow>& rows, int* recent) {
+WelcomeAction welcome(const WelcomeSpec& spec, const std::vector<RecentRow>& rows, int* recent, ImVec2* buttons) {
     WelcomeAction action = WelcomeAction::None;
     auto draw = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos(), available = ImGui::GetContentRegionAvail();
@@ -108,6 +108,7 @@ WelcomeAction welcome(const WelcomeSpec& spec, const std::vector<RecentRow>& row
     if (theme::button(spec.create, {half, 44}, true, theme::Icon::Plus, !spec.busy)) action = WelcomeAction::Create;
     ImGui::SetCursorScreenPos({x + width - half, y});
     if (theme::button("폴더에서 열기", {half, 44}, false, theme::Icon::Folder, !spec.busy)) action = WelcomeAction::Open;
+    if (buttons) { buttons[0] = {x + half / 2, y + 22}; buttons[1] = {x + width - half / 2, y + 22}; }
     y += 44;
     if (shown) {
         y += 28;

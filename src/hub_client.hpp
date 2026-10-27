@@ -87,7 +87,10 @@ private:
 };
 
 std::string hostName();      // this PC's name (DNS host name)
-std::string gpuName();       // the first NVIDIA adapter's name, else the first hardware adapter's, else ""
+// The first NVIDIA adapter, else the first hardware adapter, else nothing; memory is its dedicated video memory in bytes.
+struct Gpu { std::string name; uint64_t memory = 0; bool nvidia = false; };
+Gpu gpu();
+std::string gpuName();       // gpu().name
 std::string accountName();   // the Windows account
 std::string percentEncode(const std::string& utf8);   // for ids in paths and the X-Boccia-Pc header
 std::string nowStamp();      // "YYYY-MM-DD HH:MM:SS.mmm", local time, the log's stamp

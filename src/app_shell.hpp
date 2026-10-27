@@ -35,8 +35,9 @@ struct WelcomeSpec {
     bool busy = false; std::string busyLabel;
 };
 enum class WelcomeAction { None, Create, Open, Recent };
-// Draws the whole start page into the current child; on Recent, *recent is the row index.
-WelcomeAction welcome(const WelcomeSpec& spec, const std::vector<RecentRow>& rows, int* recent);
+// Draws the whole start page into the current child; on Recent, *recent is the row index. buttons, when given, gets the
+// centres of the create and open buttons (two entries), for the hidden checks' input queue.
+WelcomeAction welcome(const WelcomeSpec& spec, const std::vector<RecentRow>& rows, int* recent, ImVec2* buttons = nullptr);
 // The "만들 폴더" box of a new-project dialog: folder icon, caption, the destination in mono, "—" when empty.
 void destinationBox(float width, const std::string& destination);
 }
