@@ -313,6 +313,8 @@ TrainingProject loadProject(const fs::path& folder) {
     for (const auto& item : document.value("exports", Json::array())) project.exports.push_back(fromUtf8(item.at("folder").get<std::string>()));
     const Json assignment = document.value("assignment", Json::object());   // named: items() must not outlive a temporary
     for (const auto& [unit, split] : assignment.items()) project.assignment[unit] = split.get<std::string>();
+    project.settings = document.value("settings", Json::object());
+    if (!project.settings.is_object()) project.settings = Json::object();
     project.runs = document.value("runs", Json::array());
     return project;
 }
@@ -321,6 +323,149 @@ void saveProject(const TrainingProject& project) {
     for (const auto& folder : project.exports) exports.push_back({{"folder", genericUtf8(folder)}});
     writeText(project.folder / "boccia-training.json", Json({{"format", "boccia-training-1"}, {"id", project.id}, {"name", project.name},
                                                              {"created_at", project.createdAt}, {"exports", exports},
-                                                             {"assignment", project.assignment}, {"runs", project.runs}}).dump(2));
+                                                             {"assignment", project.assignment}, {"settings", project.settings},
+                                                             {"runs", project.runs}}).dump(2));
+}
+
+
+std::vector<fs::path> exportFoldersIn(const fs::path& chosen) {
+    const fs::path root = fs::absolute(chosen).lexically_normal();
+    const auto isExport = [](const fs::path& folder) { return fs::is_regular_file(folder / "manifest.json"); };
+    const auto finished = [](const fs::path& folder) { return !fs::exists(folder / "INCOMPLETE.txt"); };
+    if (isExport(root)) {
+        if (!finished(root)) throw std::runtime_error("내보내기가 끝나지 않은 폴더입니다: " + utf8(root));
+        return {root};
+    }
+    // The folders below one that may hold exports: not a collect still arriving (".<name>.<random>.part"), not the hub's stores.
+    const auto children = [](const fs::path& folder) {
+        std::vector<fs::path> result;
+        std::error_code error;
+        for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+            std::error_code kind;
+            if (!it->is_directory(kind)) continue;
+            const auto name = it->path().filename().wstring();
+            if (name.starts_with(L".") || name == L"files" || name == L"jobs") continue;
+            result.push_back(it->path());
+        }
+        return result;
+    };
+    std::vector<fs::path> found;
+    const auto take = [&](const std::vector<fs::path>& folders) {
+        for (const auto& folder : folders) if (isExport(folder) && finished(folder)) found.push_back(folder);
+    };
+    const auto level1 = children(root);
+    take(level1);
+    if (std::none_of(level1.begin(), level1.end(), isExport))
+        for (const auto& child : level1) take(children(child));
+    if (found.empty()) throw std::runtime_error("이 폴더에서 라벨러 내보내기를 찾지 못했습니다: " + utf8(root));
+    std::sort(found.begin(), found.end(), [](const fs::path& x, const fs::path& y) { return x.generic_u8string() < y.generic_u8string(); });
+    return found;
+}
+
+std::vector<ExportRead> readExports(const std::vector<fs::path>& folders) {
+    std::vector<ExportRead> reads;
+    for (const auto& folder : folders) {
+        ExportRead read;
+        read.folder = folder;
+        try {
+            read.missing = !fs::is_regular_file(folder / "manifest.json");
+            read.info = readExport(folder);
+            read.ok = true;
+        } catch (const Json::exception&) {
+            read.error = "manifest.json을 읽지 못했습니다: " + utf8(folder);
+        } catch (const std::exception& error) {
+            read.error = error.what();
+        }
+        reads.push_back(std::move(read));
+    }
+    return reads;
+}
+
+Resolved resolveAssignment(const Merged& merged, const Assignment& saved) {
+    Resolved resolved;
+    const auto known = [](const std::string& split) { return std::find(splitNames.begin(), splitNames.end(), split) != splitNames.end(); };
+    for (const auto& unit : merged.units) {
+        std::set<std::string> splits;
+        std::vector<std::string> ids{unit.id};
+        ids.insert(ids.end(), unit.aliases.begin(), unit.aliases.end());
+        for (const auto& id : ids)
+            if (const auto found = saved.find(id); found != saved.end() && known(found->second)) splits.insert(found->second);
+        if (splits.size() == 1) resolved.assignment[unit.id] = *splits.begin();
+        else if (splits.size() > 1) resolved.conflicts.push_back(unit.id);
+    }
+    return resolved;
+}
+
+DataView buildDataView(const std::vector<ExportRead>& reads, const Merged& merged, const Resolved& resolved) {
+    DataView view;
+    view.exports = int(reads.size());
+    view.warnings = merged.warnings;
+    view.conflicts = resolved.conflicts;
+    for (const auto& warning : merged.warnings) {
+        if (warning.starts_with("같은 프레임의 이미지가")) ++view.differentImages;
+        else if (warning.starts_with("같은 이미지가 있는 자료를")) ++view.joined;
+    }
+    // Where each unit is listed: the newest readable export that has it or one of its aliases (decision 4).
+    std::map<std::string, std::string> unitOf;   // a unit or alias id -> the unit
+    for (const auto& unit : merged.units) { unitOf[unit.id] = unit.id; for (const auto& alias : unit.aliases) unitOf[alias] = unit.id; }
+    std::map<std::string, size_t> owner;
+    for (size_t i = 0; i < reads.size(); ++i) {
+        if (!reads[i].ok) continue;
+        const auto& info = reads[i].info;
+        std::set<std::string> ids;
+        for (const auto& item : info.items) ids.insert(info.projectId + "/" + item.recording);
+        for (const auto& frame : info.frames) ids.insert(info.projectId + "/" + frame.recording);
+        for (const auto& id : ids) {
+            const auto unit = unitOf.find(id);
+            if (unit == unitOf.end()) continue;
+            if (const auto found = owner.find(unit->second); found == owner.end() || reads[found->second].info.createdAt <= info.createdAt)
+                owner[unit->second] = i;
+        }
+    }
+    bool anyRead = false;
+    view.yolo = view.coco = true;
+    for (const auto& read : reads) {
+        DataGroup group;
+        group.folder = read.folder;
+        group.name = utf8(read.folder.filename());
+        group.missing = !read.ok;
+        group.error = read.error;
+        if (!read.ok) ++view.missing;
+        else {
+            anyRead = true;
+            group.projectName = read.info.projectName;
+            view.yolo = view.yolo && read.info.yolo;
+            view.coco = view.coco && read.info.cocoDetection;
+        }
+        view.groups.push_back(std::move(group));
+    }
+    if (!anyRead) view.yolo = view.coco = false;
+    for (const auto& unit : merged.units) {
+        view.images += unit.images;
+        view.balls += unit.balls;
+        DataRow row{unit.id, unit.title, unit.kind, int(unit.cameras.size()), unit.images, unit.balls, ""};
+        if (const auto split = resolved.assignment.find(unit.id); split != resolved.assignment.end()) row.split = split->second;
+        else if (unit.images > 0) ++view.unassigned;
+        const auto found = owner.find(unit.id);
+        if (found == owner.end()) continue;
+        auto& group = view.groups[found->second];
+        (unit.kind == "capture" ? group.captures : group.folders) += 1;
+        group.images += unit.images;
+        group.rows.push_back(std::move(row));
+    }
+    view.split = splitImages(merged, resolved.assignment);
+    view.ready = view.missing == 0 && view.conflicts.empty();
+    if (view.ready) {
+        try { checkAssignment(merged, resolved.assignment); } catch (const std::exception&) { view.ready = false; }
+    }
+    return view;
+}
+
+std::array<int, 3> splitPercents(const std::array<int, 3>& images) {
+    const int total = images[0] + images[1] + images[2];
+    if (total <= 0) return {};
+    std::array<int, 3> percents{};
+    for (size_t i = 0; i < 3; ++i) percents[i] = int(std::lround(images[i] * 100.0 / total));
+    return percents;
 }
 }

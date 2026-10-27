@@ -82,9 +82,52 @@ struct TrainingProject {
     std::string id, name, createdAt;
     std::vector<std::filesystem::path> exports;   // absolute export folders; an export folder never changes after it is made
     Assignment assignment;
+    Json settings = Json::object();               // the model choices of the training tab (trainer_jobs.hpp)
     Json runs = Json::array();
 };
 TrainingProject createProject(const std::filesystem::path& folder, const std::string& name);
 TrainingProject loadProject(const std::filesystem::path& folder);   // does not read the exports
 void saveProject(const TrainingProject& project);                   // boccia-training.json, replaced in one step
+
+// The export folders a chosen folder holds: the folder itself when it has manifest.json, else its children that have one,
+// else their children (a hub's exports\<worker>\<collect>). Folders starting with "." (a hub collect still arriving),
+// "files", "jobs" and folders with INCOMPLETE.txt are skipped. Sorted by path. Throws in Korean naming the folder when
+// none is found, or when the chosen folder itself has INCOMPLETE.txt.
+std::vector<std::filesystem::path> exportFoldersIn(const std::filesystem::path& chosen);
+
+struct ExportRead {
+    std::filesystem::path folder;
+    bool ok = false;
+    ExportInfo info;              // when ok
+    std::string error;            // Korean, names the folder, when not ok
+    bool missing = false;         // the folder or its manifest is gone (not a damaged manifest)
+};
+std::vector<ExportRead> readExports(const std::vector<std::filesystem::path>& folders);   // never throws
+
+struct Resolved {
+    Assignment assignment;                  // by the merged units' ids
+    std::vector<std::string> conflicts;     // unit ids left unassigned because the unit and its aliases disagreed
+};
+// A saved assignment on today's units: an alias's split moves to its unit; disagreeing splits leave the unit unassigned.
+Resolved resolveAssignment(const Merged& merged, const Assignment& saved);
+
+struct DataRow { std::string unit, title, kind; int cameras = 0, images = 0, balls = 0; std::string split; };   // split "" when unassigned
+struct DataGroup {
+    std::filesystem::path folder; std::string name, projectName;   // name: the folder's own name
+    bool missing = false; std::string error;
+    int captures = 0, folders = 0, images = 0;                      // of its rows: kind "capture" and the others
+    std::vector<DataRow> rows;
+};
+struct DataView {
+    std::vector<DataGroup> groups;          // in the project's export order
+    int exports = 0, images = 0, balls = 0, unassigned = 0, missing = 0;
+    std::array<int, 3> split{};             // train, val, test images
+    int differentImages = 0, joined = 0;    // counts of the merge warnings by kind
+    std::vector<std::string> warnings, conflicts;
+    bool yolo = false, coco = false;        // every readable export has the format
+    bool ready = false;                     // no missing export, no conflict, checkAssignment passes
+};
+// A unit is listed under the newest export (created_at, then the later in the list) that has it.
+DataView buildDataView(const std::vector<ExportRead>& reads, const Merged& merged, const Resolved& resolved);
+std::array<int, 3> splitPercents(const std::array<int, 3>& images);   // whole percents of the sum; {0,0,0} when empty
 }

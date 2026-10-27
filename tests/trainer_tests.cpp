@@ -23,23 +23,30 @@ template <class F> void fails(F action, const char* message) {
     throw std::runtime_error(message);
 }
 std::string slurp(const fs::path& file) { std::ifstream input(file, std::ios::binary); return {std::istreambuf_iterator<char>(input), {}}; }
-// A labeler export with `count` frames per recording on camera-0, one ball each. `salt` changes the image hashes.
+// A labeler export with `count` frames per recording, one ball each unless `balls` gives each recording's balls (spread
+// over its frames, the remainder one by one from the first). Frames are on camera-0, or on camera-0/1/2 in turn for a
+// recording whose id starts with "c"; one whose id starts with "photos" is a folder of images. `salt` changes the image
+// hashes; an empty projectName gives "프로젝트 <project>".
 fs::path fakeExport(const fs::path& root, const std::string& name, const std::string& created, const std::string& project,
                     const std::vector<std::pair<std::string, int>>& recordings, bool yolo = true, bool coco = true,
-                    const std::string& salt = "", double x = .5) {
+                    const std::string& salt = "", double x = .5, const std::string& projectName = "", const std::vector<int>& balls = {}) {
     const fs::path folder = root / name;
     fs::create_directories(folder / "images"); fs::create_directories(folder / "labels"); fs::create_directories(folder / "annotations");
     Json frames = Json::array(), items = Json::array(), images = Json::array(), annotations = Json::array();
     int imageId = 0;
-    for (const auto& [recording, count] : recordings) {
-        items.push_back({{"recording", recording}, {"title", "촬영 " + recording}, {"name", recording}, {"kind", "capture"}});
+    for (size_t r = 0; r < recordings.size(); ++r) {
+        const auto& [recording, count] = recordings[r];
+        items.push_back({{"recording", recording}, {"title", "촬영 " + recording}, {"name", recording},
+                         {"kind", recording.starts_with("photos") ? "images" : "capture"}});
         for (int i = 0; i < count; ++i) {
-            const std::string stem = recording + "_camera-0_" + std::to_string(i), file = "images/" + stem + ".png";
+            const std::string camera = recording.starts_with("c") ? "camera-" + std::to_string(i % 3) : "camera-0";
+            const int boxes = r < balls.size() ? balls[r] / count + (i < balls[r] % count ? 1 : 0) : 1;
+            const std::string stem = recording + "_" + camera + "_" + std::to_string(i), file = "images/" + stem + ".png";
             std::ofstream(folder / file, std::ios::binary) << "png";
             if (yolo) std::ofstream(folder / "labels" / (stem + ".txt"), std::ios::binary) << "0 " << x << " 0.5 0.1 0.1\n";
-            frames.push_back({{"key", recording + "/camera-0/" + std::to_string(i)}, {"recording", recording}, {"camera", "camera-0"},
-                              {"frame", i}, {"file_name", file}, {"sha256", recording + std::to_string(i) + salt}, {"boxes", 1}});
-            images.push_back({{"id", ++imageId}, {"file_name", file}, {"width", 1440}, {"height", 1080}, {"camera_id", "camera-0"},
+            frames.push_back({{"key", recording + "/" + camera + "/" + std::to_string(i)}, {"recording", recording}, {"camera", camera},
+                              {"frame", i}, {"file_name", file}, {"sha256", recording + std::to_string(i) + salt}, {"boxes", boxes}});
+            images.push_back({{"id", ++imageId}, {"file_name", file}, {"width", 1440}, {"height", 1080}, {"camera_id", camera},
                               {"recording_id", recording}, {"frame_index", i}});
             annotations.push_back({{"id", imageId}, {"image_id", imageId}, {"category_id", 1}, {"bbox", {x * 1440, 20, 30, 30}},
                                    {"area", 900}, {"iscrowd", 0}, {"occluded", false}});
@@ -49,7 +56,7 @@ fs::path fakeExport(const fs::path& root, const std::string& name, const std::st
                   << Json({{"images", images}, {"annotations", annotations}, {"categories", Json::array({{{"id", 1}, {"name", "boccia_ball"}}})}}).dump();
     std::ofstream(folder / "manifest.json", std::ios::binary)
         << Json({{"format", "boccia-labeler-export-1"}, {"created_at", created}, {"fingerprint", name},
-                 {"project", {{"id", project}, {"name", "프로젝트 " + project}, {"source_signature", "signature-" + project}}},
+                 {"project", {{"id", project}, {"name", projectName.empty() ? "프로젝트 " + project : projectName}, {"source_signature", "signature-" + project}}},
                  {"items", items}, {"formats", {{"yolo", yolo}, {"coco_detection", coco}}}, {"frames", frames}}).dump();
     return folder;
 }
@@ -318,6 +325,85 @@ void projectTests(const fs::path& root) {
     fails([&] { loadProject(root / "nowhere"); }, "a folder without a project must be refused");
 }
 
+void dataViewTests(const fs::path& root) {
+    // hub layout: exports\<worker>\<collect>, a collect still arriving and the hub's own folders.
+    const auto hub = root / "hub" / "exports";
+    fakeExport(hub / u8"김주년@Joonyeon", "2026-10-26-2111-af77368a", "2026-10-26T12:28:40.221465+00:00", "p1", {{"r1", 3}});
+    fakeExport(hub / u8"김주년@Joonyeon", "2026-10-27-1008-af77368a", "2026-10-27T01:08:32.000000+00:00", "p1", {{"r1", 4}});
+    fakeExport(hub / u8"김주년@Joonyeon", ".2026-10-27-1100-af77368a.1a2b3c4d.part", "2026-10-27T02:00:00Z", "p1", {{"r1", 5}});
+    fs::create_directories(hub / "files"); fs::create_directories(hub / "jobs");
+    const auto unfinished = fakeExport(hub / "other", "2026-10-27-0900-00000000", "2026-10-27T00:00:00Z", "p2", {{"r9", 1}});
+    std::ofstream(unfinished / "INCOMPLETE.txt") << "x";
+    const auto found = exportFoldersIn(hub);
+    check(found.size() == 2 && found[0].filename() == "2026-10-26-2111-af77368a" && found[1].filename() == "2026-10-27-1008-af77368a",
+          "hub layout: the finished collects under every worker, without .part, files, jobs or INCOMPLETE");
+    check(exportFoldersIn(hub / u8"김주년@Joonyeon").size() == 2 && exportFoldersIn(found[0]) == std::vector<fs::path>{found[0]},
+          "a worker folder or one collect must give its collects");
+    fails([&] { exportFoldersIn(unfinished); }, "a chosen folder with INCOMPLETE.txt must be refused");
+    fails([&] { exportFoldersIn(root / "hub"); }, "a folder with exports three levels down must be refused");   // exports is the child here, collects are grandchildren
+    // The same recording collected twice is one unit with the later labels.
+    const auto twice = readExports(found);
+    const auto twiceMerged = merge({twice[0].info, twice[1].info});
+    check(twiceMerged.units.size() == 1 && twiceMerged.frames.size() == 4, "two collects of one recording must be one unit");
+
+    // missing and damaged exports
+    const auto damaged = root / "damaged"; fs::create_directories(damaged);
+    std::ofstream(damaged / "manifest.json", std::ios::binary) << "{\"format\": ";
+    const auto reads = readExports({found[1], root / "gone", damaged});
+    check(reads[0].ok && !reads[1].ok && reads[1].missing && !reads[2].ok && !reads[2].missing, "reads must tell a gone export from a damaged one");
+    check(reads[2].error.find("manifest.json") != std::string::npos && reads[2].error.find("damaged") != std::string::npos &&
+          reads[2].error.find("parse") == std::string::npos, "a damaged manifest must give a Korean error with the folder");
+
+    // alias assignment: a recording exported under two project ids is one unit named by the first seen
+    const auto a = readExport(fakeExport(root, "alias-a", "2026-10-14T01:00:00Z", "pa", {{"r1", 2}, {"r2", 2}, {"r3", 2}}));
+    const auto b = readExport(fakeExport(root, "alias-b", "2026-10-14T02:00:00Z", "pb", {{"r1", 2}}));   // same hashes as pa/r1
+    const auto merged = merge({a, b});
+    const auto moved = resolveAssignment(merged, {{"pb/r1", "test"}, {"pa/r2", "val"}, {"pa/r3", "train"}});
+    check(moved.assignment.at("pa/r1") == "test" && moved.conflicts.empty(), "an alias's split must move to its unit");
+    const auto split = resolveAssignment(merged, {{"pa/r1", "train"}, {"pb/r1", "test"}, {"pa/r2", "val"}, {"pa/r3", "train"}});
+    check(!split.assignment.contains("pa/r1") && split.conflicts == std::vector<std::string>{"pa/r1"},
+          "alias assignment: disagreeing splits must leave the unit unassigned");
+
+    // the view of the shot (data.png): two exports, nine captures and one photo folder
+    const auto stadium = readExport(fakeExport(root, "2026-10-14-0930-1b11865a", "2026-10-14T00:30:00Z", "ps",
+        {{"c01", 612}, {"c02", 598}, {"c03", 604}, {"c04", 588}, {"c05", 611}, {"c06", 608}, {"c07", 498}, {"c08", 528}, {"c09", 522}},
+        true, true, "", .5, "경기장 테스트", {1180, 1094, 1122, 1086, 1129, 1116, 1252, 1040, 1022}));
+    const auto practice = readExport(fakeExport(root, "2026-10-14-1012-7c40e2d1", "2026-10-14T01:12:00Z", "pp", {{"photos", 48}},
+        true, true, "", .5, "연습장 사진", {148}));
+    const auto shotMerged = merge({stadium, practice});
+    Assignment shot; for (const auto& unit : shotMerged.units) shot[unit.id] = "train";
+    shot["ps/c07"] = "val"; shot["ps/c08"] = "test"; shot["ps/c09"] = "test";
+    std::vector<ExportRead> shotReads{{stadium.folder, true, stadium}, {practice.folder, true, practice}, {root / "gone", false, {}, "없음", true}};
+    const auto view = buildDataView(shotReads, shotMerged, resolveAssignment(shotMerged, shot));
+    check(view.exports == 3 && view.images == 5217 && view.balls == 10189 && view.split == std::array<int, 3>{3669, 498, 1050},
+          "the view must count images, balls and splits once");
+    check(splitPercents(view.split) == std::array<int, 3>{70, 10, 20}, "the split must show whole percents");
+    check(view.groups.size() == 3 && view.groups[0].name == "2026-10-14-0930-1b11865a" && view.groups[0].projectName == "경기장 테스트" &&
+          view.groups[0].captures == 9 && view.groups[0].images == 5169 && view.groups[1].folders == 1 && view.groups[1].images == 48,
+          "the groups must follow the exports with their counts");
+    check(view.groups[0].rows[6].title == "촬영 c07" && view.groups[0].rows[6].split == "val" && view.groups[0].rows[0].images == 612 &&
+          view.groups[0].rows[0].balls == 1180 && view.groups[1].rows[0].kind == "images", "the rows must carry title, counts, kind and split");
+    check(view.groups[0].rows[0].cameras == 3 && view.groups[1].rows[0].cameras == 1, "a row must count its cameras");
+    check(view.groups[2].missing && view.groups[2].rows.empty() && view.missing == 1 && !view.ready, "a missing export must block training");
+    shotReads.pop_back();
+    check(buildDataView(shotReads, shotMerged, resolveAssignment(shotMerged, shot)).ready, "a full assignment over readable exports is ready");
+    Assignment partial = shot; partial.erase("ps/c01");
+    const auto open = buildDataView(shotReads, shotMerged, resolveAssignment(shotMerged, partial));
+    check(open.unassigned == 1 && !open.ready && open.groups[0].rows[0].split.empty(), "an unassigned unit must block training");
+    // A unit shown under the newest export that has it.
+    const auto later = readExport(fakeExport(root, "later", "2026-10-15T00:00:00Z", "ps", {{"c01", 612}}, true, true, "", .5, "경기장 테스트", {1180}));
+    const auto moved2 = merge({stadium, later});
+    const auto both = buildDataView({{stadium.folder, true, stadium}, {later.folder, true, later}}, moved2, resolveAssignment(moved2, shot));
+    check(both.groups[0].rows.size() == 8 && both.groups[1].rows.size() == 1 && both.groups[1].rows[0].unit == "ps/c01",
+          "a unit must be listed under the newest export that has it");
+
+    // settings round trip
+    auto project = createProject(root / "settings-project", "설정");
+    project.settings = {{"models", {{"yolo26", {{"on", true}, {"epochs", 3}}}}}};
+    saveProject(project);
+    check(loadProject(project.folder).settings == project.settings, "the model settings must be saved with the project");
+}
+
 // --write <project folder> <export folder>...: the dataset definition of real exports, for the loader check (Task 6).
 int writeMode(int count, wchar_t** arguments) {
     if (count < 4) throw std::runtime_error("사용법: trainer_tests.exe --write <프로젝트 폴더> <내보내기 폴더>...");
@@ -348,8 +434,9 @@ int main() {
         splitTests(root);
         datasetTests(root);
         projectTests(root);
+        dataViewTests(root);
         fs::remove_all(root);
-        std::cout << "PASS: export manifests, merge, split, dataset, project file\n";
+        std::cout << "PASS: export manifests, merge, split, dataset, project file, data view\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << "\n";
