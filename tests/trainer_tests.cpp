@@ -1,0 +1,358 @@
+// Tests of the training project core (design/trainer/DESIGN.md). The exports here are small fakes: the core never
+// decodes an image, so the PNG files hold a few bytes.
+#include "trainer_project.hpp"
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <windows.h>
+#include <shellapi.h>
+
+using namespace boccia::trainer;
+namespace fs = std::filesystem;
+
+void check(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+template <class F> void fails(F action, const char* message) {
+    try { action(); } catch (const std::exception&) { return; }
+    throw std::runtime_error(message);
+}
+std::string slurp(const fs::path& file) { std::ifstream input(file, std::ios::binary); return {std::istreambuf_iterator<char>(input), {}}; }
+// A labeler export with `count` frames per recording on camera-0, one ball each. `salt` changes the image hashes.
+fs::path fakeExport(const fs::path& root, const std::string& name, const std::string& created, const std::string& project,
+                    const std::vector<std::pair<std::string, int>>& recordings, bool yolo = true, bool coco = true,
+                    const std::string& salt = "", double x = .5) {
+    const fs::path folder = root / name;
+    fs::create_directories(folder / "images"); fs::create_directories(folder / "labels"); fs::create_directories(folder / "annotations");
+    Json frames = Json::array(), items = Json::array(), images = Json::array(), annotations = Json::array();
+    int imageId = 0;
+    for (const auto& [recording, count] : recordings) {
+        items.push_back({{"recording", recording}, {"title", "촬영 " + recording}, {"name", recording}, {"kind", "capture"}});
+        for (int i = 0; i < count; ++i) {
+            const std::string stem = recording + "_camera-0_" + std::to_string(i), file = "images/" + stem + ".png";
+            std::ofstream(folder / file, std::ios::binary) << "png";
+            if (yolo) std::ofstream(folder / "labels" / (stem + ".txt"), std::ios::binary) << "0 " << x << " 0.5 0.1 0.1\n";
+            frames.push_back({{"key", recording + "/camera-0/" + std::to_string(i)}, {"recording", recording}, {"camera", "camera-0"},
+                              {"frame", i}, {"file_name", file}, {"sha256", recording + std::to_string(i) + salt}, {"boxes", 1}});
+            images.push_back({{"id", ++imageId}, {"file_name", file}, {"width", 1440}, {"height", 1080}, {"camera_id", "camera-0"},
+                              {"recording_id", recording}, {"frame_index", i}});
+            annotations.push_back({{"id", imageId}, {"image_id", imageId}, {"category_id", 1}, {"bbox", {x * 1440, 20, 30, 30}},
+                                   {"area", 900}, {"iscrowd", 0}, {"occluded", false}});
+        }
+    }
+    if (coco) std::ofstream(folder / "annotations/instances_detection.json", std::ios::binary)
+                  << Json({{"images", images}, {"annotations", annotations}, {"categories", Json::array({{{"id", 1}, {"name", "boccia_ball"}}})}}).dump();
+    std::ofstream(folder / "manifest.json", std::ios::binary)
+        << Json({{"format", "boccia-labeler-export-1"}, {"created_at", created}, {"fingerprint", name},
+                 {"project", {{"id", project}, {"name", "프로젝트 " + project}, {"source_signature", "signature-" + project}}},
+                 {"items", items}, {"formats", {{"yolo", yolo}, {"coco_detection", coco}}}, {"frames", frames}}).dump();
+    return folder;
+}
+
+void exportTests(const fs::path& root) {
+    const auto folder = fakeExport(root, "2026-10-14-0930-aaaa", "2026-10-14T00:30:00Z", "p1", {{"r1", 2}}, true, false);
+    const auto info = readExport(folder);
+    check(info.folder == fs::absolute(folder).lexically_normal() && info.projectId == "p1" && info.projectName == "프로젝트 p1",
+          "an export must give its folder and project");
+    check(info.yolo && !info.cocoDetection && info.items.size() == 1 && info.items[0].title == "촬영 r1", "an export must give its formats and items");
+    check(info.frames.size() == 2 && info.frames[1].key == "r1/camera-0/1" && info.frames[1].image == info.folder / "images" / "r1_camera-0_1.png",
+          "an export must give every frame with the absolute image path");
+    fails([&] { readExport(root / u8"없는 내보내기"); }, "a missing export folder must be refused");
+    const auto other = root / "not-an-export";
+    fs::create_directories(other);
+    std::ofstream(other / "manifest.json", std::ios::binary) << Json({{"format", "something-else"}}).dump();
+    fails([&] { readExport(other); }, "a manifest of another format must be refused");
+    // The legacy label work has no project id; its source signature stands in.
+    const auto legacy = fakeExport(root, "legacy", "2026-10-14T00:31:00Z", "", {{"r9", 1}});
+    check(readExport(legacy).projectId == "signature-", "an export without a project id must use the source signature");
+}
+
+// An export held in memory, which merge never opens: one frame per (recording, image hash) pair.
+ExportInfo memoryExport(const std::string& created, const std::string& project, const std::vector<std::pair<std::string, std::string>>& frames) {
+    ExportInfo info;
+    info.createdAt = created; info.projectId = project; info.projectName = "프로젝트 " + project;
+    for (const auto& [recording, hash] : frames) {
+        if (std::none_of(info.items.begin(), info.items.end(), [&](const ExportItem& item) { return item.recording == recording; }))
+            info.items.push_back({recording, recording, "capture"});
+        info.frames.push_back({recording + "/" + hash, recording, "camera-0", hash, 0, 1, {}});
+    }
+    return info;
+}
+
+void mergeTests(const fs::path& root) {
+    // B is newer than A and has r2 again, with other image hashes and another title, kind and project name; r3 is only in B.
+    const auto a = readExport(fakeExport(root, "merge-a", "2026-10-14T01:00:00Z", "p1", {{"r1", 4}, {"r2", 3}}));
+    const auto folderB = fakeExport(root, "merge-b", "2026-10-14T02:00:00Z", "p1", {{"r2", 3}, {"r3", 2}}, true, true, "x");
+    auto manifestB = Json::parse(slurp(folderB / "manifest.json"));
+    manifestB["items"][0]["title"] = "촬영 r2 (다시)"; manifestB["items"][0]["kind"] = "images"; manifestB["project"]["name"] = "프로젝트 p1 (바뀜)";
+    std::ofstream(folderB / "manifest.json", std::ios::binary) << manifestB.dump();
+    const auto b = readExport(folderB);
+    for (const auto& merged : {merge({a, b}), merge({b, a})}) {
+        const auto named = std::find_if(merged.units.begin(), merged.units.end(), [](const Unit& unit) { return unit.id == "p1/r2"; });
+        check(named != merged.units.end() && named->title == "촬영 r2 (다시)" && named->kind == "images" && named->projectName == "프로젝트 p1 (바뀜)",
+              "the newest export must name a unit: its title, kind and project name");
+        check(merged.frames.size() == 9, "a frame in two exports must be counted once");
+        check(merged.units.size() == 3 && merged.units[0].id.starts_with("p1/r"), "units must be <project>/<recording>, once each");
+        const auto newer = std::count_if(merged.frames.begin(), merged.frames.end(),
+                                         [](const MergedFrame& frame) { return frame.unit == "p1/r2" && frame.sha256.ends_with("x"); });
+        check(newer == 3, "the latest export must give the frames it shares with an older one");
+        check(merged.warnings.size() == 3, "a frame whose image hash differs between exports must be reported");
+        int images = 0, balls = 0;
+        for (const auto& unit : merged.units) { images += unit.images; balls += unit.balls; }
+        check(images == 9 && balls == 9, "units must count their images and balls");
+        check(std::is_sorted(merged.frames.begin(), merged.frames.end(), [](const MergedFrame& x, const MergedFrame& y) { return x.identity < y.identity; }),
+              "frames must be sorted by identity");
+    }
+    const auto merged = merge({a, b});
+    check(merged.units[0].id == "p1/r1" && merged.units[0].title == "촬영 r1" && merged.units[0].projectName == "프로젝트 p1" &&
+          merged.units[0].cameras == std::vector<std::string>{"camera-0"}, "a unit must carry its title, project and cameras");
+    // Two projects with the same recording id are different units, as long as their images differ.
+    const auto c = readExport(fakeExport(root, "merge-c", "2026-10-14T03:00:00Z", "p2", {{"r1", 1}}, true, true, "c"));
+    check(merge({a, c}).units.size() == 3, "the same recording id in two projects must be two units");
+    // The same recording from the legacy label work (its id is the source signature) has the same images as A, and D is
+    // newer: one unit, named by the first seen, with every image counted once and D's labels used.
+    const auto d = readExport(fakeExport(root, "merge-d", "2026-10-14T01:30:00Z", "", {{"r1", 4}, {"r2", 3}}));
+    const auto joined = merge({a, d});
+    check(joined.units.size() == 2 && joined.units[0].id == "p1/r1" && joined.units[1].id == "p1/r2", "units with the same images must be one unit, named by the first seen");
+    check(joined.units[0].aliases == std::vector<std::string>{"signature-/r1"}, "a unit must list the ids of the units that joined it");
+    check(joined.frames.size() == 7 && joined.units[0].images == 4 && joined.warnings.size() == 2, "an image in two units must be counted once, and the join reported");
+    check(std::all_of(joined.frames.begin(), joined.frames.end(), [](const MergedFrame& frame) { return frame.source == 1 && frame.unit.starts_with("p1/"); }),
+          "the joined unit must hold the frames of the newer export");
+    const auto reversed = merge({d, a});
+    check(reversed.units.size() == 2 && reversed.units[0].id == "signature-/r1" && reversed.units[0].aliases == std::vector<std::string>{"p1/r1"},
+          "the unit that comes first in the exports given must name the joined unit");
+    check(reversed.frames.size() == 7 && std::all_of(reversed.frames.begin(), reversed.frames.end(), [](const MergedFrame& frame) { return frame.source == 0; }),
+          "the newer export must give the labels whichever way round the exports come");
+    // E has the first two images of A's r1: A's r1 keeps its other two, and counts them with E's.
+    const auto e = readExport(fakeExport(root, "merge-e", "2026-10-14T01:40:00Z", "p9", {{"r1", 2}}));
+    const auto partial = merge({a, e});
+    check(partial.units.size() == 2 && partial.units[0].id == "p1/r1" && partial.units[0].aliases == std::vector<std::string>{"p9/r1"} && partial.units[0].images == 4 &&
+          partial.frames.size() == 7, "units that share some images must be one unit with every image once");
+    check(partial.warnings == std::vector<std::string>{"같은 이미지가 있는 자료를 하나로 셉니다: 촬영 r1 ← 촬영 r1 (프로젝트 p9)"}, "a join must be reported once, naming both units");
+    // Within one export the first frame by identity keeps an image that two recordings share; a frame without a hash is no image.
+    const auto twice = merge({memoryExport("2026-10-14T01:00:00Z", "p", {{"rA", "h1"}, {"rB", "h1"}, {"rB", "h2"}})});
+    check(twice.units.size() == 1 && twice.units[0].aliases == std::vector<std::string>{"p/rB"} && twice.frames.size() == 2 && twice.frames[0].identity == "p/rA/h1" &&
+          twice.frames[1].identity == "p/rB/h2" && twice.frames[1].unit == "p/rA", "the first frame by identity must keep an image that two recordings of one export share");
+    const auto blank = merge({memoryExport("2026-10-14T01:00:00Z", "p", {{"rA", ""}, {"rB", ""}})});
+    check(blank.units.size() == 2 && blank.frames.size() == 2 && blank.warnings.empty(), "frames without an image hash must not be taken for the same image");
+    // A chain: X's image is in Y, and Y's other image is in Z. The three units are one, named by the first seen either way.
+    auto x = memoryExport("2026-10-14T01:00:00Z", "px", {{"rX", "h1"}}), y = memoryExport("2026-10-14T02:00:00Z", "py", {{"rY", "h1"}, {"rY", "h2"}}),
+         z = memoryExport("2026-10-14T03:00:00Z", "pz", {{"rZ", "h2"}});
+    z.projectName.clear();
+    const auto chain = merge({x, y, z}), backwards = merge({z, y, x});
+    check(chain.units.size() == 1 && chain.units[0].id == "px/rX" && chain.units[0].aliases == std::vector<std::string>{"py/rY", "pz/rZ"} && chain.units[0].images == 2 &&
+          chain.frames.size() == 2 && chain.frames[0].unit == "px/rX" && chain.frames[1].unit == "px/rX", "units joined through a chain of shared images must be one unit");
+    check(chain.warnings.size() == 2 && chain.warnings[1] == "같은 이미지가 있는 자료를 하나로 셉니다: rX ← rZ (pz/rZ)", "a unit without a project name must be named by its id in the report");
+    check(backwards.units.size() == 1 && backwards.units[0].id == "pz/rZ" && backwards.units[0].aliases == std::vector<std::string>{"py/rY", "px/rX"},
+          "the aliases of a joined unit must come in their former order");
+    // One image in three exports (legacy work before and after a move, and a project): the first seen names the unit, the
+    // newest export gives the labels.
+    const auto three = merge({memoryExport("2026-10-14T02:00:00Z", "p0", {{"r1", "h"}}), memoryExport("2026-10-14T01:00:00Z", "p1", {{"r1", "h"}}),
+                              memoryExport("2026-10-14T05:00:00Z", "p2", {{"r1", "h"}})});
+    check(three.units.size() == 1 && three.units[0].id == "p0/r1" && three.units[0].aliases == std::vector<std::string>{"p1/r1", "p2/r1"} &&
+          three.units[0].images == 1 && three.frames.size() == 1 && three.frames[0].unit == "p0/r1" && three.frames[0].source == 2,
+          "one image in three exports must be one unit, named by the first seen, with the newest export's labels");
+    // Joins that meet in a newer middle export: B's image is kept in C, and C's other image in A.
+    const auto meet = merge({memoryExport("2026-10-14T03:00:00Z", "pA", {{"rA", "h2"}}), memoryExport("2026-10-14T01:00:00Z", "pB", {{"rB", "h1"}}),
+                             memoryExport("2026-10-14T02:00:00Z", "pC", {{"rC", "h1"}, {"rC", "h2"}})});
+    check(meet.units.size() == 1 && meet.units[0].id == "pA/rA" && meet.units[0].aliases == std::vector<std::string>{"pB/rB", "pC/rC"} && meet.units[0].images == 2,
+          "units joined through a middle export must be one unit, named by the first seen");
+}
+
+Unit unit(const std::string& id, int images) { Unit result; result.id = id; result.title = id; result.images = images; return result; }
+void splitTests(const fs::path& root) {
+    // The 2026-10-09 data: recordings 01-09 and a photo folder.
+    const std::vector<Unit> units{unit("p/01", 612), unit("p/02", 598), unit("p/03", 604), unit("p/04", 588), unit("p/05", 611),
+                                  unit("p/06", 608), unit("p/07", 498), unit("p/08", 528), unit("p/09", 522), unit("p/photos", 48),
+                                  unit("p/empty", 0)};
+    const auto assignment = proposeSplit(units);
+    check(assignment.at("p/09") == "test" && assignment.at("p/08") == "val", "test and val must take the units nearest 10% of the images");
+    check(std::count_if(assignment.begin(), assignment.end(), [](const auto& entry) { return entry.second == "train"; }) == 8,
+          "every other unit with images must be for training");
+    check(!assignment.contains("p/empty"), "a unit without images must be left out");
+    check(proposeSplit({units.rbegin(), units.rend()}) == assignment, "the proposal must not depend on the order of the units");
+    // Small units are combined toward 10%; three large ones still give one unit to each split.
+    const auto combined = proposeSplit({unit("a", 900), unit("b", 40), unit("c", 30), unit("d", 30), unit("e", 20)});
+    // 10% of 1,020 is 102: the test set takes b (40), then c (70) and d (100); the validation set takes e; a trains.
+    check(combined.at("a") == "train" && combined.at("b") == "test" && combined.at("c") == "test" && combined.at("d") == "test" &&
+          combined.at("e") == "val", "several small units must be combined to come near 10%");
+    const auto three = proposeSplit({unit("x", 100), unit("y", 100), unit("z", 100)});
+    check(three.at("x") == "test" && three.at("y") == "val" && three.at("z") == "train", "three units must give one to each split");
+    fails([&] { proposeSplit({unit("x", 10), unit("y", 10), unit("none", 0)}); }, "fewer than three units with images must be refused");
+    // splitImages and checkAssignment on merged frames.
+    const auto merged = merge({readExport(fakeExport(root, "split-a", "2026-10-14T04:00:00Z", "p1", {{"r1", 5}, {"r2", 2}, {"r3", 1}, {"r4", 0}}))});
+    Assignment chosen{{"p1/r1", "train"}, {"p1/r2", "val"}, {"p1/r3", "test"}};
+    check(splitImages(merged, chosen) == std::array<int, 3>{5, 2, 1}, "split counts must follow the assignment");
+    checkAssignment(merged, chosen);   // r4 has no images and needs no split
+    fails([&] { checkAssignment(merged, {{"p1/r1", "train"}, {"p1/r2", "val"}}); }, "an unassigned unit with images must be refused");
+    fails([&] { checkAssignment(merged, {{"p1/r1", "train"}, {"p1/r2", "train"}, {"p1/r3", "test"}}); }, "an empty validation set must be refused");
+    fails([&] { checkAssignment(merged, {{"p1/r1", "train"}, {"p1/r2", "val"}, {"p1/r3", "holdout"}}); }, "an unknown split must be refused");
+}
+
+std::vector<std::string> lines(const fs::path& file) {
+    std::vector<std::string> result; std::ifstream input(file, std::ios::binary);
+    for (std::string line; std::getline(input, line);) if (!line.empty()) result.push_back(line);
+    return result;
+}
+fs::path fromText(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
+auto entries(const fs::path& folder) { return std::distance(fs::directory_iterator(folder), fs::directory_iterator{}); }
+void datasetTests(const fs::path& root) {
+    // B is newer and relabels r2: its balls sit at x = 0.25 instead of 0.5. The folder name has Korean and a space.
+    const auto base = root / u8"내보내기 모음";
+    const std::vector<ExportInfo> exports{readExport(fakeExport(base, "ds-a", "2026-10-14T05:00:00Z", "p1", {{"r1", 4}, {"r2", 3}})),
+                                          readExport(fakeExport(base, "ds-b", "2026-10-14T06:00:00Z", "p1", {{"r2", 3}, {"r3", 2}}, true, true, "x", .25))};
+    const auto merged = merge(exports);
+    const Assignment assignment{{"p1/r1", "train"}, {"p1/r2", "val"}, {"p1/r3", "test"}};
+    const auto project = root / u8"학습 프로젝트";
+    const auto dataset = writeDataset(project, exports, merged, assignment);
+    check(dataset.fingerprint.size() == 8 && dataset.folder == project / "data" / dataset.fingerprint && dataset.yolo && dataset.coco,
+          "a dataset must go to data/<fingerprint> with both formats");
+    // YOLO: absolute image paths in UTF-8; the labels are found beside them, so r2's come from the newer export.
+    const auto val = lines(dataset.folder / "yolo" / "val.txt");
+    check(lines(dataset.folder / "yolo" / "train.txt").size() == 4 && val.size() == 3 && lines(dataset.folder / "yolo" / "test.txt").size() == 2,
+          "the YOLO lists must follow the split");
+    for (const auto& line : val) {
+        const auto image = fromText(line);
+        check(image.is_absolute() && fs::exists(image) && image.parent_path().parent_path().filename() == "ds-b", "later export gives the labels (YOLO)");
+    }
+    // No path: line, so Ultralytics looks for the lists beside data.yaml: a project folder that is moved keeps working
+    // while its exports stay where they are.
+    const auto yaml = slurp(dataset.folder / "yolo" / "data.yaml");
+    const auto yamlLines = lines(dataset.folder / "yolo" / "data.yaml");
+    check(yaml.find("train: train.txt") != std::string::npos && yaml.find("0: boccia_ball") != std::string::npos &&
+          std::none_of(yamlLines.begin(), yamlLines.end(), [](const std::string& line) { return line.starts_with("path:"); }),
+          "data.yaml must name the lists and the class, and no path");
+    // COCO: absolute file names; r2's annotations come from the newer export (x = 0.25 * 1440 = 360).
+    const auto coco = Json::parse(slurp(dataset.folder / "coco" / "val.json"));
+    check(coco["images"].size() == 3 && coco["annotations"].size() == 3 && coco["categories"][0]["name"] == "boccia_ball", "the COCO split must hold its images");
+    for (const auto& image : coco["images"]) check(fromText(image["file_name"].get<std::string>()).is_absolute() && fs::exists(fromText(image["file_name"].get<std::string>())),
+                                                   "a COCO image must name an existing absolute file");
+    for (const auto& annotation : coco["annotations"]) check(annotation["bbox"][0].get<double>() == 360., "later export gives the labels (COCO)");
+    std::set<int> ids; for (const auto& image : coco["images"]) ids.insert(image["id"].get<int>());
+    for (const auto& annotation : coco["annotations"]) check(ids.contains(annotation["image_id"].get<int>()), "COCO annotations must point at the split's images");
+    // The JSON that Python reads is ASCII: pycocotools opens a file with the default codec (cp949 on a Korean PC), which
+    // cannot decode a Korean folder name. Parsed back, the escaped file_name still names the file.
+    for (const char* name : {"coco/train.json", "coco/val.json", "coco/test.json", "dataset.json"}) {
+        const auto text = slurp(dataset.folder / name);
+        check(std::all_of(text.begin(), text.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; }), "the JSON files Python reads must be ASCII");
+    }
+    const auto firstImage = fromText(Json::parse(slurp(dataset.folder / "coco" / "train.json"))["images"][0]["file_name"].get<std::string>());
+    check(firstImage.is_absolute() && fs::exists(firstImage), "an escaped COCO file_name must still name an existing absolute file");
+    // dataset.json names its format and the full hash, of which the folder name is the start.
+    const auto info = Json::parse(slurp(dataset.folder / "dataset.json"));
+    const auto hash = info.value("hash", std::string());
+    check(info.value("format", "") == "boccia-dataset-1" && hash.size() == 16 && hash.find_first_not_of("0123456789abcdef") == std::string::npos &&
+          hash.starts_with(dataset.fingerprint), "dataset.json must name its format and the full hash");
+    for (const auto& source : info.at("exports"))
+        check(source.at("folder").get<std::string>().find('\\') == std::string::npos, "dataset.json must write its export folders with forward slashes");
+    // The same data gives the same folder, which is reused; a folder without dataset.json is written again.
+    const auto written = fs::last_write_time(dataset.folder / "dataset.json");
+    check(writeDataset(project, exports, merged, assignment).fingerprint == dataset.fingerprint && fs::last_write_time(dataset.folder / "dataset.json") == written,
+          "the same data must reuse its dataset folder");
+    fs::remove(dataset.folder / "dataset.json"); fs::remove(dataset.folder / "yolo" / "test.txt");
+    writeDataset(project, exports, merged, assignment);
+    check(fs::exists(dataset.folder / "yolo" / "test.txt") && fs::exists(dataset.folder / "dataset.json"), "an unfinished dataset folder must be written again");
+    // A dataset.json of another hash or format, or one that does not parse, is not a finished dataset of this data: written again.
+    auto otherHash = info, otherFormat = info;
+    otherHash["hash"] = "0000000000000000"; otherFormat["format"] = "boccia-dataset-0";
+    for (const std::string& text : {otherHash.dump(), otherFormat.dump(), std::string("{\"format\": ")}) {
+        std::ofstream(dataset.folder / "dataset.json", std::ios::binary | std::ios::trunc) << text;
+        fs::remove(dataset.folder / "yolo" / "test.txt");
+        writeDataset(project, exports, merged, assignment);
+        check(Json::parse(slurp(dataset.folder / "dataset.json")).value("hash", "") == hash && fs::exists(dataset.folder / "yolo" / "test.txt"),
+              "a dataset.json of another hash or format, or a damaged one, must be written again");
+    }
+    // The same frames in fewer formats are another dataset, not the same folder with files missing.
+    auto withoutCoco = exports;
+    for (auto& exported : withoutCoco) exported.cocoDetection = false;
+    const auto fewer = writeDataset(project, withoutCoco, merged, assignment);
+    check(fewer.fingerprint != dataset.fingerprint && fewer.yolo && !fewer.coco && !fs::exists(fewer.folder / "coco"),
+          "the same frames in other formats must be another dataset folder");
+    // Another split is another dataset.
+    check(writeDataset(project, exports, merged, {{"p1/r1", "train"}, {"p1/r2", "test"}, {"p1/r3", "val"}}).fingerprint != dataset.fingerprint,
+          "another split must give another fingerprint");
+    // An export folder that was moved or copied is another place for the same images: the dataset must point at the copies.
+    const auto moved = base / u8"옮긴 사본";
+    fs::create_directories(moved);
+    for (const char* name : {"ds-a", "ds-b"}) fs::copy(base / name, moved / name, fs::copy_options::recursive);
+    const std::vector<ExportInfo> copies{readExport(moved / "ds-a"), readExport(moved / "ds-b")};
+    const auto relocated = writeDataset(project, copies, merge(copies), assignment);
+    check(relocated.fingerprint != dataset.fingerprint, "exports in another folder must give another fingerprint");
+    for (const auto& line : lines(relocated.folder / "yolo" / "val.txt"))
+        check(fs::exists(fromText(line)) && fromText(line).parent_path().parent_path().parent_path() == moved, "a dataset must name the images where its exports are");
+    // An export without COCO detection: no coco folder.
+    const std::vector<ExportInfo> yoloOnly{readExport(fakeExport(base, "ds-c", "2026-10-14T07:00:00Z", "p3", {{"r1", 2}, {"r2", 1}, {"r3", 1}}, true, false))};
+    const auto partial = writeDataset(project, yoloOnly, merge(yoloOnly), {{"p3/r1", "train"}, {"p3/r2", "val"}, {"p3/r3", "test"}});
+    check(partial.yolo && !partial.coco && !fs::exists(partial.folder / "coco"), "a format an export lacks must not be written");
+    // Exports with neither format leave nothing to train on: refused before a dataset folder is made.
+    const std::vector<ExportInfo> bare{readExport(fakeExport(base, "ds-d", "2026-10-14T08:00:00Z", "p4", {{"r1", 2}, {"r2", 1}, {"r3", 1}}, false, false))};
+    const auto folders = entries(project / "data");
+    fails([&] { writeDataset(project, bare, merge(bare), {{"p4/r1", "train"}, {"p4/r2", "val"}, {"p4/r3", "test"}}); }, "exports with neither YOLO nor COCO must be refused");
+    check(entries(project / "data") == folders, "a refused dataset must not leave a folder");
+    fails([&] { writeDataset(project, exports, merged, {{"p1/r1", "train"}}); }, "an incomplete split must be refused before writing");
+}
+
+void projectTests(const fs::path& root) {
+    const auto folder = root / u8"프로젝트 파일";
+    auto project = createProject(folder, "공 검출 2026-10");
+    check(project.id.size() == 32 && project.name == "공 검출 2026-10" && fs::exists(folder / "boccia-training.json"), "a new project must be written at once");
+    fails([&] { createProject(folder, "again"); }, "a folder that has a project must be refused");
+    project.exports = {root / u8"내보내기 모음" / "ds-a", root / "gone"};   // the second folder does not exist
+    project.assignment = {{"p1/r1", "train"}, {"p1/r2", "val"}};
+    project.runs.push_back({{"model", "yolo26n"}});
+    saveProject(project);
+    check(slurp(folder / "boccia-training.json").find('\\') == std::string::npos, "a saved project must write its paths with forward slashes");
+    const auto loaded = loadProject(folder);
+    check(loaded.id == project.id && loaded.name == project.name && loaded.createdAt == project.createdAt, "a project must keep its identity");
+    check(loaded.exports == project.exports && loaded.assignment == project.assignment && loaded.runs == project.runs,
+          "a project must keep its exports, split and runs, even an export folder that is gone");
+    check(!fs::exists(folder / "boccia-training.json.tmp"), "saving must not leave its temporary file");
+    std::ofstream(root / "wrong.json", std::ios::binary) << "{}";
+    fs::create_directories(root / "wrong"); fs::copy_file(root / "wrong.json", root / "wrong" / "boccia-training.json");
+    fails([&] { loadProject(root / "wrong"); }, "a file of another format must be refused");
+    fails([&] { loadProject(root / "nowhere"); }, "a folder without a project must be refused");
+}
+
+// --write <project folder> <export folder>...: the dataset definition of real exports, for the loader check (Task 6).
+int writeMode(int count, wchar_t** arguments) {
+    if (count < 4) throw std::runtime_error("사용법: trainer_tests.exe --write <프로젝트 폴더> <내보내기 폴더>...");
+    std::vector<ExportInfo> exports;
+    for (int i = 3; i < count; ++i) exports.push_back(readExport(arguments[i]));
+    const auto merged = merge(exports);
+    const auto assignment = proposeSplit(merged.units);
+    const auto dataset = writeDataset(arguments[2], exports, merged, assignment);
+    const auto folder = dataset.folder.generic_u8string();
+    const auto counts = splitImages(merged, assignment);
+    std::cout << Json({{"fingerprint", dataset.fingerprint}, {"folder", std::string(folder.begin(), folder.end())}, {"yolo", dataset.yolo},
+                       {"coco", dataset.coco}, {"images", {{"train", counts[0]}, {"val", counts[1]}, {"test", counts[2]}}},
+                       {"warnings", merged.warnings}}).dump() << "\n";
+    return 0;
+}
+
+// argv is ANSI even when compiled with /utf-8, so the arguments come from the wide command line.
+int main() {
+    try {
+        int count = 0;
+        const auto freeArguments = [](wchar_t** list) { LocalFree(list); };
+        const std::unique_ptr<wchar_t*[], decltype(freeArguments)> arguments(CommandLineToArgvW(GetCommandLineW(), &count), freeArguments);
+        if (count >= 2 && std::wstring(arguments[1]) == L"--write") return writeMode(count, arguments.get());
+        const auto root = fs::temp_directory_path() / ("boccia-trainer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(root);
+        exportTests(root);
+        mergeTests(root);
+        splitTests(root);
+        datasetTests(root);
+        projectTests(root);
+        fs::remove_all(root);
+        std::cout << "PASS: export manifests, merge, split, dataset, project file\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << "\n";
+        return 1;
+    }
+}

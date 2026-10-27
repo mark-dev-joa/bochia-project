@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Boccia Trainer · 화면 시안</title>
+<style>
+@font-face{font-family:"NotoSansKR";src:url("file:///D:/works/bochia/bin/release/labeler/fonts/NotoSansKR.ttf")}
+:root{
+  --bg0:#0d0f12; --bg1:#15181c; --bg2:#1c2025; --bg3:#252a31; --bg4:#2f353d;
+  --line:#2a3038; --line2:#3b434d;
+  --tx1:#e8ebef; --tx2:#a5aeba; --tx3:#727c88;
+  --accent:#5b9dff; --accent-bg:rgba(91,157,255,.15);
+  --ok:#3dd68c; --ok-bg:rgba(61,214,140,.14); --ok-fill:#1f9d63;
+  --hold:#f5b544; --hold-bg:rgba(245,181,68,.14);
+  --warn:#ff8a4c;
+  --train:#5b9dff; --val:#f5b544; --test:#c084fc;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+body{font:13px/1.45 "Segoe UI","NotoSansKR","Malgun Gothic",sans-serif;color:var(--tx1);-webkit-font-smoothing:antialiased}
+#app{width:var(--w,1440px);height:var(--h,850px);display:grid;grid-template-rows:48px 1fr 28px;background:var(--bg1);position:absolute;left:0;top:0;overflow:hidden}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+kbd{display:inline-block;min-width:18px;height:18px;padding:0 5px;border-radius:4px;border:1px solid var(--line2);background:var(--bg3);color:var(--tx2);font:11px/16px "Cascadia Mono",Consolas,monospace;text-align:center}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.mono{font-family:"Cascadia Mono",Consolas,monospace}
+h1,h2,h3,h4,p{margin:0}
+.top{display:flex;align-items:center;gap:14px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--bg1)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:14px}
+.brand i{width:14px;height:14px;border-radius:50%;background:var(--ok);box-shadow:inset 0 0 0 3px var(--bg1),0 0 0 1.5px var(--ok)}
+.vsep{width:1px;height:22px;background:var(--line2)}
+.pj{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px 0 9px;border-radius:7px;background:var(--bg2);border:1px solid var(--line2);font-weight:600;font-size:13px}
+.pj .fo{width:18px;height:18px;border-radius:4px;background:var(--accent-bg);color:var(--accent);display:grid;place-items:center}
+.pj .fo svg{width:13px;height:13px}
+.pj svg.cv{width:14px;height:14px;color:var(--tx3)}
+.tabs{display:flex;align-self:stretch;margin-left:6px}
+.tab{display:flex;align-items:center;padding:0 13px;color:var(--tx2);position:relative;font-size:13px}
+.tab.on{color:var(--tx1);font-weight:600}
+.tab.on::after{content:"";position:absolute;left:9px;right:9px;bottom:0;height:2px;background:var(--accent)}
+.gpu{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--tx2);font-size:12px}
+.gpu i{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.status{display:flex;align-items:center;gap:18px;padding:0 14px;border-top:1px solid var(--line);font-size:12px;color:var(--tx3);background:var(--bg1)}
+.status .r{margin-left:auto;display:flex;align-items:center;gap:6px}
+.status .r b{color:var(--tx2);font-weight:400}
+.btn{height:34px;padding:0 14px;border-radius:7px;border:1px solid var(--line2);color:var(--tx1);display:inline-flex;align-items:center;gap:8px;background:var(--bg2);white-space:nowrap;font-size:13px}
+.btn.go{background:var(--ok-fill);border-color:var(--ok-fill);color:#fff;font-weight:600}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.wide{width:100%;justify-content:center;height:40px}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:10px;border:1px solid var(--line2);color:var(--tx2);font-size:12px;white-space:nowrap}
+.pill.ok{border-color:transparent;background:var(--ok-bg);color:var(--ok)}
+.pill.ac{border-color:transparent;background:var(--accent-bg);color:var(--accent)}
+.pill.hd{border-color:transparent;background:var(--hold-bg);color:var(--hold)}
+.cb{width:16px;height:16px;border-radius:4px;border:1.5px solid var(--line2);display:inline-grid;place-items:center;flex:none}
+.cb.on{background:var(--accent);border-color:var(--accent);color:#08111f}
+.cb svg{width:12px;height:12px;stroke-width:2.8}
+.seg{display:inline-flex;background:var(--bg0);border:1px solid var(--line);border-radius:7px;padding:2px;gap:2px}
+.seg button{height:24px;padding:0 11px;border-radius:5px;color:var(--tx3);font-size:12px}
+.seg button.tr.on{background:rgba(91,157,255,.18);color:var(--train)}
+.seg button.va.on{background:rgba(245,181,68,.16);color:var(--val)}
+.seg button.te.on{background:rgba(192,132,252,.16);color:var(--test)}
+.seg button.n.on{background:var(--bg4);color:var(--tx1)}
+.page{background:var(--bg0);min-height:0;position:relative;padding:22px 28px;overflow:hidden}
+.ph{display:flex;align-items:center;gap:16px;margin-bottom:16px}
+.ph h1{font-size:20px;font-weight:600}
+.ph .sp{margin-left:auto;display:flex;gap:8px;align-items:center}
+.ph .sp small{color:var(--tx3);font-size:12px;margin-right:6px}
+.split{display:flex;align-items:center;gap:18px;background:var(--bg1);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:14px}
+.split .k{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tx2);white-space:nowrap}
+.split .k i{width:10px;height:10px;border-radius:3px}
+.split .k b{color:var(--tx1);font-size:15px;font-weight:600}
+.split .k em{font-style:normal;color:var(--tx3)}
+.stack{flex:1;height:8px;border-radius:4px;overflow:hidden;display:flex;background:var(--bg4)}
+.stack i{display:block;height:100%}
+.tbl{background:var(--bg1);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.hd{display:grid;grid-template-columns:minmax(0,1fr) 110px 110px 230px;align-items:center;height:32px;padding:0 16px;background:var(--bg2);border-bottom:1px solid var(--line);color:var(--tx3);font-size:12px}
+.hd span:nth-child(2),.hd span:nth-child(3){text-align:right}
+.hd span:nth-child(4){padding-left:28px}
+.grp{display:flex;align-items:center;gap:10px;height:36px;padding:0 16px;background:var(--bg2);border-bottom:1px solid var(--line);font-size:12px;color:var(--tx2)}
+.grp svg{color:var(--tx3)}
+.grp b{color:var(--tx1);font-weight:600}
+.grp .r{margin-left:auto;color:var(--tx3)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 110px 110px 230px;align-items:center;height:44px;padding:0 16px;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row .t{display:flex;align-items:center;gap:12px;min-width:0}
+.row .t .th{width:44px;height:28px;border-radius:4px;background:linear-gradient(135deg,#3a4250,#232831);flex:none}
+.row .t .th.ph{background:linear-gradient(135deg,#2c4a3a,#1f2a24)}
+.row .t b{font-weight:600}
+.row .t small{color:var(--tx3);font-size:12px;margin-left:8px}
+.row .n{text-align:right;font-family:"Cascadia Mono",Consolas,monospace;color:var(--tx1)}
+.row .s{padding-left:28px}
+.miss{color:var(--warn)}
+/* train tab */
+.tw{display:grid;grid-template-columns:372px minmax(0,1fr);gap:22px;height:100%;min-height:0}
+.panel{background:var(--bg1);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.panel h3{font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:10px;display:flex;align-items:center;justify-content:space-between}
+.panel h3 span{font-weight:400;color:var(--tx3)}
+.model{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.model:last-of-type{border-bottom:0}
+.model b{font-weight:600;font-size:13px}
+.model small{display:block;color:var(--tx3);font-size:12px}
+.model .opt{display:flex;align-items:center;gap:8px;grid-column:2/4;margin-top:6px}
+.model .opt label{color:var(--tx3);font-size:12px}
+.num{width:58px;height:26px;border-radius:6px;border:1px solid var(--line2);background:var(--bg0);display:inline-flex;align-items:center;justify-content:flex-end;padding:0 8px;font:12px "Cascadia Mono",Consolas,monospace}
+.off{opacity:.45}
+.dataline{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--tx2)}
+.dataline div{display:flex;justify-content:space-between}
+.dataline b{color:var(--tx1);font-weight:400;font-family:"Cascadia Mono",Consolas,monospace}
+.runs{display:flex;flex-direction:column;gap:0}
+.run{display:grid;grid-template-columns:150px minmax(0,1fr) 150px;align-items:center;height:40px;padding:0 14px;border-bottom:1px solid var(--line);font-size:13px}
+.run:last-child{border-bottom:0}
+.run.sel{background:var(--bg2);box-shadow:inset 3px 0 0 var(--accent)}
+.run .d{color:var(--tx3);font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
+.run .st{text-align:right}
+.detail{margin-top:14px}
+.big{display:flex;align-items:baseline;gap:10px;margin:4px 0 10px}
+.big b{font-size:26px;font-weight:600;font-family:"Cascadia Mono",Consolas,monospace}
+.big span{color:var(--tx3)}
+.pbar{height:6px;border-radius:3px;background:var(--bg4);overflow:hidden}
+.pbar i{display:block;height:100%;background:var(--accent)}
+.facts{display:flex;gap:28px;margin-top:12px;font-size:12px;color:var(--tx3)}
+.facts b{display:block;color:var(--tx1);font-size:15px;font-weight:600;font-family:"Cascadia Mono",Consolas,monospace;margin-top:2px}
+.curve{margin-top:14px;height:120px;border-top:1px solid var(--line);padding-top:10px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.metric{background:var(--bg2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.metric small{color:var(--tx3);font-size:12px;display:block}
+.metric b{font-size:20px;font-weight:600;font-family:"Cascadia Mono",Consolas,monospace}
+.metric em{font-style:normal;color:var(--tx3);font-size:12px;margin-left:4px}
+.ctab{margin-top:14px}
+.ctab .hh,.ctab .rr{display:grid;grid-template-columns:minmax(0,1fr) 90px 90px 90px 90px 120px;align-items:center;padding:0 14px;height:34px;font-size:12px}
+.ctab .hh{color:var(--tx3);background:var(--bg2);border-bottom:1px solid var(--line)}
+.ctab .rr{border-bottom:1px solid var(--line);font-size:13px}
+.ctab .rr:last-child{border-bottom:0}
+.ctab .hh span:not(:first-child),.ctab .rr span:not(:first-child){text-align:right}
+.ctab .rr span:not(:first-child){font-family:"Cascadia Mono",Consolas,monospace}
+/* workers tab */
+.wk{background:var(--bg1);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.wk .hh,.wk .wr{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.9fr) 250px minmax(0,1.1fr) 190px;align-items:center;padding:0 16px}
+.wk .hh{height:32px;background:var(--bg2);border-bottom:1px solid var(--line);color:var(--tx3);font-size:12px}
+.wk .wr{height:48px;border-bottom:1px solid var(--line);font-size:13px}
+.wk .wr:last-child{border-bottom:0}
+.wk .wr.sel{background:var(--bg2);box-shadow:inset 3px 0 0 var(--accent)}
+.wk .wr.off{color:var(--tx3)}
+.wk .who{display:flex;align-items:center;gap:10px;min-width:0}
+.wk .who i{width:9px;height:9px;border-radius:50%;background:var(--ok);flex:none}
+.wk .wr.off .who i{background:var(--bg4);border:1.5px solid var(--line2)}
+.wk .who b{font-weight:600}
+.wk .who small{color:var(--tx3);font-size:12px;margin-left:6px}
+.wk .pg{display:flex;flex-direction:column;gap:5px;padding-right:24px}
+.wk .pg div{display:flex;justify-content:space-between;font-size:12px;color:var(--tx2)}
+.wk .pg b{font-family:"Cascadia Mono",Consolas,monospace;color:var(--tx1);font-weight:400}
+.wk .pg em{font-style:normal;color:var(--tx3)}
+.wk .pg .pbar{height:5px}
+.wk .now small{color:var(--tx3);font-size:12px}
+.wk .last{color:var(--tx3);font-size:12px}
+.wk .last b{color:var(--tx2);font-weight:400}
+.det{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;margin-top:14px;min-height:0}
+.ev{background:var(--bg1);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.ev .hh{display:flex;align-items:center;height:32px;padding:0 14px;background:var(--bg2);border-bottom:1px solid var(--line);color:var(--tx3);font-size:12px}
+.ev .hh span{margin-left:auto}
+.ev .e{display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;align-items:center;height:30px;padding:0 14px;border-bottom:1px solid var(--line);font-size:13px}
+.ev .e:last-child{border-bottom:0}
+.ev .e .tm{font-family:"Cascadia Mono",Consolas,monospace;color:var(--tx3);font-size:12px}
+.ev .e .w{color:var(--warn)}
+.side{display:flex;flex-direction:column;gap:14px}
+.cmds{display:flex;flex-wrap:wrap;gap:8px}
+.rec{background:var(--bg1);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.rec .hh{display:flex;align-items:center;height:32px;padding:0 14px;background:var(--bg2);border-bottom:1px solid var(--line);color:var(--tx3);font-size:12px}
+.rec .rr{display:grid;grid-template-columns:minmax(0,1fr) 92px 70px;align-items:center;height:30px;padding:0 14px;border-bottom:1px solid var(--line);font-size:12px}
+.rec .rr:last-child{border-bottom:0}
+.rec .rr .n{text-align:right;font-family:"Cascadia Mono",Consolas,monospace;color:var(--tx1)}
+.rec .rr .pbar{height:4px;margin-left:10px}
+/* dialog */
+.modal{position:absolute;inset:0;background:rgba(5,6,8,.62);display:grid;place-items:center;z-index:5}
+.dlg{width:560px;background:var(--bg1);border:1px solid var(--line2);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.5);overflow:hidden}
+.dlg h2{padding:16px 20px;font-size:15px;font-weight:600;border-bottom:1px solid var(--line)}
+.dlg .bd{padding:16px 20px 8px;display:flex;flex-direction:column;gap:0}
+.stp{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.stp:last-child{border-bottom:0}
+.stp .ic{justify-self:center;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--line2);color:var(--tx3)}
+.stp .ic.ok{background:var(--ok-fill);border-color:var(--ok-fill);color:#fff}
+.stp .ic.run{border-color:var(--accent);border-top-color:transparent}
+.stp .ic svg{width:11px;height:11px;stroke-width:3}
+.stp b{font-weight:600}
+.stp .m{color:var(--tx3);font-size:12px;font-family:"Cascadia Mono",Consolas,monospace}
+.stp .pbar{grid-column:2/4;margin-top:2px}
+.gpuline{display:flex;align-items:center;gap:10px;margin:12px 0 4px;padding:10px 12px;border-radius:8px;background:var(--bg2);border:1px solid var(--line);font-size:12px;color:var(--tx2)}
+.gpuline b{color:var(--tx1);font-weight:600}
+.dlg .ft{display:flex;align-items:center;gap:10px;padding:14px 20px;border-top:1px solid var(--line);background:var(--bg2);margin-top:12px}
+.dlg .ft p{color:var(--tx3);font-size:12px}
+.dlg .ft .sp{margin-left:auto;display:flex;gap:8px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const P = {
+  check:'<path d="M5 12.5l4.5 4.5L19 7"/>', down:'<path d="M6 9l6 6 6-6"/>',
+  folder:'<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>', plus:'<path d="M12 5v14M5 12h14"/>',
+  play:'<path d="M7 5l12 7-12 7z"/>', stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>', refresh:'<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  file:'<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>', chip:'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'
+};
+const ic = n => `<svg class="i" viewBox="0 0 24 24">${P[n]}</svg>`;
+const which = new URLSearchParams(location.search).get('screen') || 'data';
+const app = document.getElementById('app');
+
+function topBar(tab){
+  return `<header class="top"><div class="brand"><i></i>Boccia Trainer</div><span class="vsep"></span>
+    <button class="pj"><span class="fo">${ic('folder')}</span><span>공 검출 2026-10</span><svg class="i cv" viewBox="0 0 24 24">${P.down}</svg></button>
+    <nav class="tabs"><a class="tab${tab==='data'?' on':''}">자료</a><a class="tab${tab==='train'?' on':''}">학습</a><a class="tab${tab==='workers'?' on':''}">작업자</a></nav>
+    <div class="gpu"><i></i>NVIDIA GeForce RTX 5060 Ti · 16 GB</div></header>`;
+}
+function status(left){
+  return `<footer class="status"><span>${left}</span><span class="r">${ic('folder')}<b>D:\\Boccia Training\\공 검출 2026-10</b></span></footer>`;
+}
+function seg(v){
+  const b = (cls, key, label) => `<button class="${cls}${v===key?' on':''}">${label}</button>`;
+  return `<span class="seg">${b('tr','t','학습')}${b('va','v','검증')}${b('te','e','평가')}</span>`;
+}
+function row(title, sub, images, balls, split, photo){
+  return `<div class="row"><div class="t"><span class="th${photo?' ph':''}"></span><span><b>${title}</b><small>${sub}</small></span></div>
+    <span class="n">${images}</span><span class="n">${balls}</span><span class="s">${seg(split)}</span></div>`;
+}
+function dataPage(){
+  return topBar('data') + `<main class="page">
+    <div class="ph"><h1>자료</h1><div class="sp"><small>내보내기 2개 · 이미지 5,217장 · 공 10,089개</small>
+      <button class="btn sm">${ic('refresh')}자동 배분</button><button class="btn sm">${ic('plus')}내보내기 추가</button></div></div>
+    <div class="split">
+      <span class="k"><i style="background:var(--train)"></i>학습 <b class="mono">3,669</b><em>70%</em></span>
+      <span class="k"><i style="background:var(--val)"></i>검증 <b class="mono">498</b><em>10%</em></span>
+      <span class="k"><i style="background:var(--test)"></i>평가 <b class="mono">1,050</b><em>20%</em></span>
+      <span class="stack"><i style="width:70.3%;background:var(--train)"></i><i style="width:9.6%;background:var(--val)"></i><i style="width:20.1%;background:var(--test)"></i></span>
+    </div>
+    <div class="tbl">
+      <div class="hd"><span>자료</span><span>이미지</span><span>공</span><span>배정</span></div>
+      <div class="grp">${ic('folder')}<b>2026-10-14-0930-1b11865a</b><span>경기장 테스트</span><span class="r">촬영 9개 · 5,169장</span></div>
+      ${row('촬영 01','카메라 3대','612','1,180','t')}
+      ${row('촬영 02','카메라 3대','598','1,094','t')}
+      ${row('촬영 03','카메라 3대','604','1,122','t')}
+      ${row('촬영 04','카메라 3대','588','1,086','t')}
+      ${row('촬영 05','카메라 3대','611','1,129','t')}
+      ${row('촬영 06','카메라 3대','608','1,116','t')}
+      ${row('촬영 07','카메라 3대','498','1,252','v')}
+      ${row('촬영 08','카메라 3대','528','1,040','e')}
+      ${row('촬영 09','카메라 3대','522','1,022','e')}
+      <div class="grp">${ic('folder')}<b>2026-10-14-1012-7c40e2d1</b><span>연습장 사진</span><span class="r">폴더 1개 · 48장</span></div>
+      ${row('연습장 사진','일반 이미지','48','148','t',true)}
+    </div></main>` + status('이미지 5,217장 · 같은 이미지는 한 번만 셈');
+}
+function models(running){
+  const m = (on, name, fmt, sub, opts) => `<div class="model${on?'':' off'}"><span class="cb${on?' on':''}">${on?ic('check'):''}</span>
+    <span><b>${name}</b><small>${sub}</small></span><span class="pill">${fmt}</span>
+    <div class="opt">${opts}</div></div>`;
+  return `<div class="panel"><h3>새 학습<span>차례로 학습</span></h3>
+    ${m(true,'YOLO26','YOLO','Ultralytics',`<span class="seg"><button class="n on">n</button><button class="n">s</button></span><label style="margin-left:8px">에폭</label><span class="num">40</span><label>입력</label><span class="num">1280</span>`)}
+    ${m(true,'D-FINE-S','COCO 검출','D-FINE',`<label>에폭</label><span class="num">24</span><label>배치</label><span class="num">4</span>`)}
+    ${m(false,'RT-DETRv2-S','COCO 검출','RT-DETR',`<label>에폭</label><span class="num">24</span><label>배치</label><span class="num">4</span>`)}
+    ${m(false,'Faster R-CNN','COCO 검출','torchvision',`<label>에폭</label><span class="num">12</span><label>배치</label><span class="num">4</span>`)}
+    <div style="margin-top:14px" class="dataline"><div>학습<b>3,669장</b></div><div>검증<b>498장</b></div><div>평가<b>1,050장</b></div></div>
+    <div style="margin-top:14px">${running?`<button class="btn wide">${ic('stop')}중단</button>`:`<button class="btn go wide">${ic('play')}학습 시작 · 2개</button>`}</div></div>`;
+}
+function runs(sel){
+  const r = (d, name, st, on) => `<div class="run${on?' sel':''}"><span class="d">${d}</span><span>${name}</span><span class="st">${st}</span></div>`;
+  return `<div class="panel" style="padding:0;overflow:hidden"><div class="runs">
+    ${r('10-14 14:02','YOLO26 n · 40 에폭',sel==='run'?'<span class="pill ac">학습 중 17/40</span>':'<span class="pill ok">완료</span>',sel==='run')}
+    ${r('10-14 14:02','D-FINE-S · 24 에폭',sel==='run'?'<span class="pill">대기</span>':'<span class="pill ok">완료</span>',false)}
+    ${r('10-13 22:40','Faster R-CNN · 12 에폭','<span class="pill ok">완료</span>',false)}
+    ${r('10-13 21:15','YOLO26 s · 40 에폭','<span class="pill hd">중단 · 22/40</span>',false)}
+  </div></div>`;
+}
+function curve(){
+  const pts = [.62,.80,.86,.89,.91,.925,.935,.94,.945,.95,.952,.955,.957,.958,.96,.961,.962];
+  const w = 760, h = 96, xs = i => 8 + i * (w - 16) / 39, ys = v => h - 6 - (v - .6) / .4 * (h - 14);
+  const line = pts.map((v,i)=>`${i?'L':'M'}${xs(i).toFixed(1)} ${ys(v).toFixed(1)}`).join(' ');
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><line x1="8" x2="${w-8}" y1="${ys(1)}" y2="${ys(1)}" stroke="#2a3038"/><line x1="8" x2="${w-8}" y1="${ys(.8)}" y2="${ys(.8)}" stroke="#2a3038"/>
+    <path d="${line}" fill="none" stroke="#5b9dff" stroke-width="2"/><circle cx="${xs(16)}" cy="${ys(.962)}" r="3.5" fill="#5b9dff"/>
+    <text x="${w-8}" y="${ys(1)+12}" fill="#727c88" font-size="11" text-anchor="end">1.0</text><text x="${w-8}" y="${ys(.8)-4}" fill="#727c88" font-size="11" text-anchor="end">0.8</text></svg>`;
+}
+function runPage(){
+  return topBar('train') + `<main class="page"><div class="tw">${models(true)}<div>${runs('run')}
+    <div class="panel detail"><h3>YOLO26 n · 40 에폭<span>runs/2026-10-14-1402-yolo26n</span></h3>
+      <div class="big"><b>17 / 40</b><span>에폭</span></div><div class="pbar"><i style="width:42.5%"></i></div>
+      <div class="facts"><span>검증 mAP50-95<b>0.962</b></span><span>최고 에폭<b>16</b></span><span>지난 시간<b>18분</b></span><span>남은 시간<b>약 24분</b></span></div>
+      <div class="curve">${curve()}</div></div></div></div></main>` + status('YOLO26 n 학습 중 · 다음 D-FINE-S');
+}
+function resultPage(){
+  const met = (k, v, e) => `<div class="metric"><small>${k}</small><b>${v}</b>${e?`<em>${e}</em>`:''}</div>`;
+  const cam = (n, img, balls, miss, fp, c) => `<div class="rr"><span>${n}</span><span>${img}</span><span>${balls}</span><span class="${miss>10?'miss':''}">${miss}</span><span>${fp}</span><span>${c}</span></div>`;
+  return topBar('train') + `<main class="page"><div class="tw">${models(false)}<div>${runs('result')}
+    <div class="panel detail"><h3>YOLO26 n · 40 에폭 · 평가<span>촬영 08·09 · 1,050장 · 공 2,062개</span></h3>
+      <div class="metrics">
+        ${met('mAP50','0.994')}${met('mAP50-95','0.920')}${met('정밀도 · 재현율','0.998','· 0.983')}${met('추론','10.0','ms/장')}
+        ${met('중심 오차 중앙값','0.30','px')}${met('중심 오차 p95','0.91','px')}${met('놓친 공','28','개')}${met('오검출','15','개')}
+      </div>
+      <div class="tbl ctab"><div class="hh"><span>카메라</span><span>이미지</span><span>공</span><span>놓침</span><span>오검출</span><span>중심 오차 px</span></div>
+        ${cam('camera-0 · 컬러','350','702',6,4,'0.31')}${cam('camera-1 · 모노','350','681',8,5,'0.29')}${cam('camera-2 · 모노','350','679',14,6,'0.30')}
+      </div></div></div></div></main>` + status('YOLO26 n 완료 · 최고 에폭 37');
+}
+function installPage(){
+  const s = (state, name, meta, pct) => `<div class="stp"><span class="ic${state==='ok'?' ok':state==='run'?' run':''}">${state==='ok'?ic('check'):''}</span>
+    <b>${name}</b><span class="m">${meta}</span>${pct!=null?`<div class="pbar"><i style="width:${pct}%"></i></div>`:''}</div>`;
+  return topBar('data') + `<main class="page"></main>` + status('') + `<div class="modal"><div class="dlg"><h2>학습 환경 설치</h2><div class="bd">
+      ${s('ok','Python 3.12','24 MB')}
+      ${s('ok','가상환경','bin\\release\\trainer\\env')}
+      ${s('run','PyTorch · CUDA 12.8','1.6 / 2.7 GB',59)}
+      ${s('','Ultralytics · COCO 평가','')}
+      ${s('','D-FINE · RT-DETRv2 학습 코드','')}
+      ${s('','GPU 점검','')}
+      <div class="gpuline">${ic('chip')}<b>NVIDIA GeForce RTX 5060 Ti</b><span>16 GB · 드라이버 591.86</span></div>
+    </div><div class="ft"><p>약 3분 남음</p><div class="sp"><button class="btn sm">중단</button></div></div></div></div>`;
+}
+function workersPage(){
+  const pg = (done, total, rate) => `<div class="pg"><div><span>확인 <b>${done}</b> / ${total}</span><em>${rate}</em></div><span class="pbar"><i style="width:${Math.round(100*parseInt(done.replace(',',''))/parseInt(total.replace(',','')))}%"></i></span></div>`;
+  const wr = (sel, off, name, pc, project, done, total, rate, now, sub, last) => `<div class="wr${sel?' sel':''}${off?' off':''}">
+    <span class="who"><i></i><span><b>${name}</b><small>${pc}</small></span></span><span>${project}</span>${pg(done,total,rate)}
+    <span class="now">${now}<br><small>${sub}</small></span><span class="last">${last}</span></div>`;
+  const e = (t, text, warn) => `<div class="e"><span class="tm">${t}</span><span${warn?' class="w"':''}>${text}</span></div>`;
+  const rr = (name, done, total) => `<div class="rr"><span>${name}</span><span class="n">${done} / ${total}</span><span class="pbar"><i style="width:${Math.round(100*done/total)}%;background:${done===total?'var(--ok-fill)':'var(--accent)'}"></i></span></div>`;
+  return topBar('workers') + `<main class="page">
+    <div class="ph"><h1>작업자</h1><div class="sp"><small>붙음 2 · 오늘 확인 412장</small><span class="pill mono">mark-hong-pc.tail68c059.ts.net:8790</span></div></div>
+    <div class="wk">
+      <div class="hh"><span>작업자</span><span>프로젝트</span><span>진행</span><span>지금</span><span>최근</span></div>
+      ${wr(true,false,'홍길동','joonyeon','경기장 테스트','1,214','3,869','12장 / 10분','검수 · 촬영 03 · 프레임 0142','GPU · 1.6.2','4초 전 · <b>장면 확인</b>')}
+      ${wr(false,false,'김민수','lab-pc-02','경기장 테스트','388','3,869','6장 / 10분','임포트 · 촬영 04','초안 212 / 498','1초 전 · <b>초안 생성</b>')}
+      ${wr(false,true,'이서연','lab-pc-03','사진 10-15','97','120','','—','','14:02 · 떨어짐')}
+    </div>
+    <div class="det">
+      <div class="ev"><div class="hh">홍길동 · joonyeon<span>최근 200개</span></div>
+        ${e('14:31:07','장면 확인 · 촬영 03 · 프레임 0142 · 공 6개')}
+        ${e('14:31:02','공 수정 · 모노 A · 공 2 · 클릭 분할')}
+        ${e('14:30:55','← 이전 적용 · 프레임 0142 ← 0138')}
+        ${e('14:30:49','장면 확인 · 촬영 03 · 프레임 0138 · 공 6개')}
+        ${e('14:30:12','전파 → · 반복 4장 · 초안 7장')}
+        ${e('14:29:58','보류 · 촬영 03 · 프레임 0131')}
+        ${e('14:29:40','공 삭제 · 컬러 C · 공 3')}
+        ${e('14:28:10','내보내기 · YOLO · 1,180장 · exports\u005c2026-10-19-1428-7f3a2c1e')}
+        ${e('14:27:31','오류 · 파일을 바꾸지 못했습니다 (32): …\u005clabels\u005cproject.json', true)}
+        ${e('14:20:04','임포트 · 촬영 04 · 498장 · 완료 1 · 실패 0')}
+      </div>
+      <div class="side">
+        <div class="cmds"><button class="btn sm">${ic('file')}로그</button><button class="btn sm">${ic('chip')}GPU 점검</button><button class="btn sm">${ic('refresh')}새 버전</button><button class="btn sm">작업 <svg class="i" viewBox="0 0 24 24">${P.down}</svg></button><button class="btn sm">알림</button></div>
+        <div class="rec"><div class="hh">촬영별 확인</div>
+          ${rr('촬영 01',612,612)}${rr('촬영 02',598,598)}${rr('촬영 03',4,604)}${rr('촬영 04',0,498)}${rr('촬영 05',0,396)}${rr('촬영 06',0,420)}
+        </div>
+      </div>
+    </div></main>` + status('허브 · 붙음 2 · 트레이너가 켜져 있는 동안');
+}
+const pages = {data: dataPage, run: runPage, result: resultPage, install: installPage, workers: workersPage};
+app.innerHTML = (pages[which] || dataPage)();
+</script>
+</body>
+</html>

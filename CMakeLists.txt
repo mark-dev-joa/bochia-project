@@ -260,3 +260,15 @@ add_custom_command(TARGET labeler_engine_tests POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:opencv_world>" "$<TARGET_FILE_DIR:labeler_engine_tests>"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:onnxruntime>" "$<TARGET_FILE_DIR:labeler_engine_tests>")
 add_test(NAME labeler_engine COMMAND labeler_engine_tests)
+
+# Boccia Trainer (design/trainer/DESIGN.md): the training project core and its tests.
+add_library(trainer_core STATIC src/trainer_project.cpp)
+target_include_directories(trainer_core PUBLIC src "${DEPENDENCY_ROOT}/nlohmann/include")
+add_executable(trainer_tests tests/trainer_tests.cpp)
+target_link_libraries(trainer_tests PRIVATE trainer_core shell32)
+target_compile_definitions(trainer_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+if(MSVC)
+  target_compile_options(trainer_core PRIVATE /utf-8 /W4)
+  target_compile_options(trainer_tests PRIVATE /utf-8 /W4)
+endif()
+add_test(NAME trainer_project COMMAND trainer_tests)

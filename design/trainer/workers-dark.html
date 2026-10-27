@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Boccia Trainer · 작업자 (어두운 안)</title>
+<style>
+@font-face{font-family:"NotoSansKR";src:url("/bin/release/labeler/fonts/NotoSansKR.ttf")}
+:root{
+  --bg:#0b0d10; --p1:#111317; --p2:#161a1f; --p3:#1d2229; --line:#1f242b; --line2:#2b323b;
+  --t1:#e9ecef; --t2:#a7b0bb; --t3:#6e7884; --t4:#4a525c;
+  --acc:#6e8dff; --acc-weak:rgba(110,141,255,.14); --acc-line:rgba(110,141,255,.45);
+  --ok:#34d399; --ok-weak:rgba(52,211,153,.14); --warn:#fb923c; --warn-weak:rgba(251,146,60,.14); --red:#f87171; --red-weak:rgba(248,113,113,.14);
+  --mono:"Cascadia Mono","JetBrains Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+body{font:13px/1.5 "Inter","Pretendard","NotoSansKR","Malgun Gothic",-apple-system,sans-serif;color:var(--t1);-webkit-font-smoothing:antialiased}
+#app{width:1440px;height:850px;position:absolute;left:0;top:0;background:var(--bg);display:grid;grid-template-rows:50px 1fr 30px;overflow:hidden}
+h1,h2,h3,p{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.top{display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#13161b,#0f1216)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:13.5px;margin-right:8px}
+.brand i{width:18px;height:18px;border-radius:6px;background:linear-gradient(135deg,#6e8dff,#8fb0ff);box-shadow:0 0 0 1px rgba(255,255,255,.08) inset}
+.proj{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:7px;background:var(--p2);border:1px solid var(--line2);font-weight:600;font-size:12.5px}
+.proj small{color:var(--t3);font-weight:400}
+.tabs{display:flex;align-self:stretch;margin-left:14px;gap:2px}
+.tab{display:flex;align-items:center;padding:0 12px;color:var(--t3);position:relative;font-size:12.5px}
+.tab.on{color:var(--t1)}
+.tab.on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2px;background:var(--acc);border-radius:2px}
+.hub{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px}
+.hub .live{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;background:var(--ok-weak);color:var(--ok);font-weight:600}
+.hub .live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.hub .addr{font-family:var(--mono);color:var(--t3);font-size:11.5px}
+.gpu{color:var(--t3);font-size:12px;padding-left:10px;border-left:1px solid var(--line2)}
+.page{padding:18px 20px 0;display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:16px;min-height:0}
+.head{display:flex;align-items:center;gap:14px}
+.head h1{font-size:18px;font-weight:600;letter-spacing:-.2px}
+.kv{display:flex;gap:10px;margin-left:4px}
+.k{display:flex;align-items:baseline;gap:6px;padding:6px 12px;border-radius:8px;background:var(--p1);border:1px solid var(--line)}
+.k small{color:var(--t3);font-size:11.5px}
+.k b{font-family:var(--mono);font-size:15px;font-weight:600}
+.k b em{font-style:normal;font-family:inherit;font-size:11.5px;color:var(--t3);font-weight:400;margin-left:2px}
+.k.up b{color:var(--ok)}
+.tbl{background:var(--p1);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.hd,.row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.9fr) 300px minmax(0,1.1fr) 180px;align-items:center;padding:0 16px}
+.hd{height:34px;background:var(--p2);border-bottom:1px solid var(--line);color:var(--t3);font-size:11.5px;font-weight:500;letter-spacing:.2px}
+.row{height:54px;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row.sel{background:var(--acc-weak);box-shadow:inset 2px 0 0 var(--acc)}
+.row.off{color:var(--t3)}
+.who{display:flex;align-items:center;gap:11px;min-width:0}
+.ava{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-weight:600;font-size:12px;color:#0b0d10;flex:none;position:relative}
+.ava.a{background:#8fb0ff}.ava.b{background:#6ee7b7}.ava.c{background:#3a424c;color:var(--t3)}
+.ava i{position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;border-radius:50%;background:var(--ok);border:2px solid var(--p1)}
+.ava.c i{background:var(--t4)}
+.who b{display:block;font-weight:600;font-size:13px;line-height:17px}
+.who small{display:block;color:var(--t3);font-size:11.5px;line-height:15px;font-family:var(--mono)}
+.pg{padding-right:30px}
+.pg .l{display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px}
+.pg .l b{font-family:var(--mono);font-weight:500}
+.pg .l span{color:var(--t3)}
+.bar{height:4px;border-radius:2px;background:var(--p3);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc);box-shadow:0 0 10px var(--acc-line)}
+.bar i.ok{background:var(--ok);box-shadow:none}
+.now b{display:block;font-weight:500;font-size:13px;line-height:17px}
+.now small{display:block;color:var(--t3);font-size:11.5px;line-height:15px}
+.last{font-size:12px;color:var(--t3)}
+.last b{display:block;color:var(--t2);font-weight:500;font-size:12.5px}
+.det{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;min-height:0}
+.card{background:var(--p1);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.card .hh{display:flex;align-items:center;height:36px;padding:0 14px;border-bottom:1px solid var(--line);font-weight:600;font-size:12.5px;background:var(--p2)}
+.card .hh span{margin-left:auto;color:var(--t3);font-weight:400;font-size:11.5px}
+.e{display:grid;grid-template-columns:66px 18px minmax(0,1fr);gap:10px;align-items:center;height:32px;padding:0 14px;border-bottom:1px solid var(--line);font-size:12.5px}
+.e:last-child{border-bottom:0}
+.e .tm{font-family:var(--mono);font-size:11.5px;color:var(--t3)}
+.e .ic{width:16px;height:16px;border-radius:4px;display:grid;place-items:center;background:var(--p3);color:var(--t2)}
+.e .ic.ok{background:var(--ok-weak);color:var(--ok)}
+.e .ic.ac{background:var(--acc-weak);color:var(--acc)}
+.e .ic.rd{background:var(--red-weak);color:var(--red)}
+.e .ic svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.e .w{color:var(--red)}
+.e .m{color:var(--t3)}
+.side{display:flex;flex-direction:column;gap:12px;min-height:0}
+.cmds{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.btn{height:32px;border-radius:7px;border:1px solid var(--line2);background:var(--p2);font-weight:500;font-size:12.5px;display:flex;align-items:center;justify-content:center;gap:7px;color:var(--t1)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-weight:600}
+.btn.full{grid-column:1/3}
+.btn svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.rr{display:grid;grid-template-columns:minmax(0,1fr) 84px 80px;align-items:center;height:30px;padding:0 14px;border-bottom:1px solid var(--line);font-size:12px}
+.rr:last-child{border-bottom:0}
+.rr .n{text-align:right;font-family:var(--mono);color:var(--t2)}
+.rr .n b{color:var(--t1);font-weight:500}
+.rr .bar{margin-left:12px}
+.status{display:flex;align-items:center;gap:16px;padding:0 16px;border-top:1px solid var(--line);font-size:11.5px;color:var(--t3);background:var(--p1)}
+.status .r{margin-left:auto;font-family:var(--mono)}
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand"><i></i>Boccia Trainer</div>
+    <button class="proj">공 검출 2026-10 <small>▾</small></button>
+    <nav class="tabs"><a class="tab">자료</a><a class="tab">학습</a><a class="tab on">작업자</a></nav>
+    <div class="hub"><span class="live"><i></i>허브</span><span class="addr">mark-hong-pc.tail68c059.ts.net:8790</span><span class="gpu">RTX 5060 Ti · 16 GB</span></div>
+  </header>
+  <main class="page">
+    <div class="head"><h1>작업자</h1>
+      <div class="kv"><span class="k"><small>붙음</small><b>2</b></span><span class="k"><small>떨어짐</small><b>1</b></span><span class="k up"><small>오늘 확인</small><b>412<em>장</em></b></span><span class="k"><small>지금</small><b>18<em>장/10분</em></b></span><span class="k"><small>전체</small><b>41<em>%</em></b></span></div>
+    </div>
+    <div class="tbl">
+      <div class="hd"><span>작업자</span><span>프로젝트</span><span>진행</span><span>지금</span><span>최근</span></div>
+      <div class="row sel">
+        <div class="who"><span class="ava a">홍<i></i></span><span><b>홍길동</b><small>joonyeon · GPU · 1.6.2</small></span></div>
+        <span>경기장 테스트</span>
+        <div class="pg"><div class="l"><b>1,214 / 3,869</b><span>12장 / 10분</span></div><div class="bar"><i style="width:31%"></i></div></div>
+        <div class="now"><b>검수 · 촬영 03 · 프레임 0142</b><small>← 이전 적용 켬</small></div>
+        <div class="last"><b>장면 확인</b>4초 전</div>
+      </div>
+      <div class="row">
+        <div class="who"><span class="ava b">김<i></i></span><span><b>김민수</b><small>lab-pc-02 · GPU · 1.6.2</small></span></div>
+        <span>경기장 테스트</span>
+        <div class="pg"><div class="l"><b>388 / 3,869</b><span>6장 / 10분</span></div><div class="bar"><i style="width:10%"></i></div></div>
+        <div class="now"><b>임포트 · 촬영 04</b><small>초안 212 / 498</small></div>
+        <div class="last"><b>초안 생성</b>1초 전</div>
+      </div>
+      <div class="row off">
+        <div class="who"><span class="ava c">이<i></i></span><span><b>이서연</b><small>lab-pc-03 · CPU · 1.5.9</small></span></div>
+        <span>사진 10-15</span>
+        <div class="pg"><div class="l"><b>97 / 120</b><span></span></div><div class="bar"><i class="ok" style="width:81%"></i></div></div>
+        <div class="now"><b>—</b></div>
+        <div class="last"><b>떨어짐</b>14:02</div>
+      </div>
+    </div>
+    <div class="det">
+      <div class="card"><div class="hh">홍길동 · joonyeon<span>최근 200개</span></div>
+        <div class="e"><span class="tm">14:31:07</span><span class="ic ok"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg></span><span>장면 확인 · 촬영 03 · 프레임 0142 <span class="m">· 공 6개</span></span></div>
+        <div class="e"><span class="tm">14:31:02</span><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg></span><span>공 수정 · 모노 A · 공 2 <span class="m">· 클릭 분할</span></span></div>
+        <div class="e"><span class="tm">14:30:55</span><span class="ic ac"><svg viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></span><span>← 이전 적용 · 프레임 0142 <span class="m">← 0138</span></span></div>
+        <div class="e"><span class="tm">14:30:49</span><span class="ic ok"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg></span><span>장면 확인 · 촬영 03 · 프레임 0138 <span class="m">· 공 6개</span></span></div>
+        <div class="e"><span class="tm">14:30:12</span><span class="ic ac"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span><span>전파 → <span class="m">· 반복 4장 · 초안 7장</span></span></div>
+        <div class="e"><span class="tm">14:29:58</span><span class="ic"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></span><span>보류 · 촬영 03 · 프레임 0131</span></div>
+        <div class="e"><span class="tm">14:29:40</span><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/></svg></span><span>공 삭제 · 컬러 C · 공 3</span></div>
+        <div class="e"><span class="tm">14:28:10</span><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg></span><span>내보내기 · YOLO · 1,180장 <span class="m">· exports\2026-10-19-1428-7f3a2c1e</span></span></div>
+        <div class="e"><span class="tm">14:27:31</span><span class="ic rd"><svg viewBox="0 0 24 24"><path d="M12 8v5M12 16h.01M5 19h14L12 5z"/></svg></span><span class="w">오류 · 파일을 바꾸지 못했습니다 (32) <span class="m">· …\labels\project.json</span></span></div>
+        <div class="e"><span class="tm">14:20:04</span><span class="ic ok"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg></span><span>임포트 · 촬영 04 · 498장 <span class="m">· 완료 1 · 실패 0</span></span></div>
+        <div class="e"><span class="tm">14:19:40</span><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg></span><span>프로젝트 열기 · 경기장 테스트</span></div>
+      </div>
+      <div class="side">
+        <div class="cmds">
+          <button class="btn"><svg viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/></svg>로그</button>
+          <button class="btn"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>GPU 점검</button>
+          <button class="btn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>작업 ▾</button>
+          <button class="btn"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9M10 21h4"/></svg>알림</button>
+          <button class="btn pri full"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/></svg>새 버전 보내기 · 1.6.3</button>
+        </div>
+        <div class="card"><div class="hh">촬영별 확인<span>경기장 테스트</span></div>
+          <div class="rr"><span>촬영 01</span><span class="n"><b>612</b> / 612</span><span class="bar"><i class="ok" style="width:100%"></i></span></div>
+          <div class="rr"><span>촬영 02</span><span class="n"><b>598</b> / 598</span><span class="bar"><i class="ok" style="width:100%"></i></span></div>
+          <div class="rr"><span>촬영 03</span><span class="n"><b>4</b> / 604</span><span class="bar"><i style="width:1%"></i></span></div>
+          <div class="rr"><span>촬영 04</span><span class="n"><b>0</b> / 498</span><span class="bar"><i style="width:0"></i></span></div>
+          <div class="rr"><span>촬영 05</span><span class="n"><b>0</b> / 396</span><span class="bar"><i style="width:0"></i></span></div>
+          <div class="rr"><span>촬영 06</span><span class="n"><b>0</b> / 420</span><span class="bar"><i style="width:0"></i></span></div>
+          <div class="rr"><span>촬영 07</span><span class="n"><b>0</b> / 402</span><span class="bar"><i style="width:0"></i></span></div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer class="status"><span>허브 · 붙음 2 · 떨어짐 1</span><span>이벤트 logs\workers-2026-10-19.jsonl</span><span class="r">D:\Boccia Training\공 검출 2026-10</span></footer>
+</div>
+</body>
+</html>
