@@ -21,6 +21,7 @@ struct Config {
     std::string fakeJobs;                // "", "running", "result", "empty"
     hub::Gpu gpu;
     std::filesystem::path location;      // where a new project goes by default; empty: Documents\Boccia Training
+    bool hidden = false;                 // a hidden check: reload prints how long it took
 };
 enum class Tab { Data, Train };
 class App {
@@ -37,7 +38,17 @@ public:
     bool selfCheckStep(const std::string& which, int step);         // false when done; throws on a failed check
     ImVec2 itemCenter(const std::string& label) const;              // centre of a button drawn last frame, for the input queue
     bool projectOpen() const { return project_.has_value(); }
+    // the 자료 tab
+    void addExports(std::vector<std::filesystem::path> chosen);    // export folders found in each (exportFoldersIn), once each
+    void removeExport(size_t index);                                // with the assignment of units only that export had
+    void assign(const std::string& unit, const std::string& split);
+    void proposeAll();                                              // the whole assignment proposed again
+    const DataView& dataView() const { return view_; }
 private:
+    void reload();                                                  // exports read, merged, assignment resolved, view built
+    void save();
+    void dataPage();
+    void dataStatus(ImDrawList* draw, ImVec2 origin);
     // project
     void openProject(const std::filesystem::path& folder);
     void closeProject();
@@ -59,6 +70,9 @@ private:
 
     Config config_;
     std::optional<TrainingProject> project_;
+    std::vector<ExportRead> reads_;
+    Merged merged_;
+    DataView view_;
     Tab tab_ = Tab::Data;
     Json recent_ = Json::array();
     std::string error_;

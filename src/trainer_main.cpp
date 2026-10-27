@@ -63,7 +63,18 @@ int main() {
     config.recent = hidden ? recent : (recent.empty() ? localAppData() / "Boccia" / "trainer-projects.json" : recent);
     if ((view == "run" || view == "result") && config.fakeJobs.empty()) config.fakeJobs = view == "run" ? "running" : "result";
     config.gpu = boccia::hub::gpu();
-    (void)selectRun; (void)fixture;
+    config.hidden = hidden;
+    (void)selectRun;
+    // A check on the fixture works on a copy of its project, so the fixture stays as the captures need it. The exports are
+    // named by absolute paths, so only the project folder is copied.
+    fs::path copies;
+    if (!fixture.empty()) {
+        copies = fs::temp_directory_path() / ("boccia-trainer-ui-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto project = fixture / fs::path(u8"공 검출 2026-10");
+        try { fs::create_directories(copies); fs::copy(project, copies / project.filename(), fs::copy_options::recursive); }
+        catch (const std::exception& error) { std::cerr << error.what() << "\n"; return 4; }
+        config.open = copies / project.filename();
+    }
 
     if (!glfwInit()) return 1;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3); glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -128,5 +139,6 @@ int main() {
         }
     } catch (const std::exception& error) { std::cerr << error.what() << "\n"; result = 4; }
     ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext(); glfwDestroyWindow(window); glfwTerminate();
+    if (!copies.empty()) { std::error_code ignored; fs::remove_all(copies, ignored); }
     return result;
 }

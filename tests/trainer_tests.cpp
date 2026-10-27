@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -455,6 +456,45 @@ int writeMode(int count, wchar_t** arguments) {
     return 0;
 }
 
+// --write-fixture <folder>: the training project of the data.png shot for the app's hidden checks and captures
+// (PLAN-2.md Task 5): two exports, the project "공 검출 2026-10" over them with the shot's split and YOLO26 n and
+// D-FINE-S chosen, and "빈 프로젝트" without exports. A folder already there is written again.
+int fixtureMode(int count, wchar_t** arguments) {
+    if (count < 3) throw std::runtime_error("사용법: trainer_tests.exe --write-fixture <폴더>");
+    const fs::path root = fs::absolute(arguments[2]).lexically_normal();
+    fs::remove_all(root);
+    const auto exports = root / "exports";
+    // Titles as the labeler writes them: 촬영 01 for a capture, the folder's name for images.
+    const auto retitle = [](const fs::path& folder, const std::map<std::string, std::string>& titles) {
+        auto manifest = Json::parse(slurp(folder / "manifest.json"));
+        for (auto& item : manifest["items"]) item["title"] = titles.at(item["recording"].get<std::string>());
+        std::ofstream(folder / "manifest.json", std::ios::binary | std::ios::trunc) << manifest.dump();
+    };
+    const std::vector<std::pair<std::string, int>> captures{{"c01", 612}, {"c02", 598}, {"c03", 604}, {"c04", 588}, {"c05", 611},
+                                                            {"c06", 608}, {"c07", 498}, {"c08", 528}, {"c09", 522}};
+    const auto stadium = fakeExport(exports, "2026-10-14-0930-1b11865a", "2026-10-14T00:30:00Z", "ps", captures, true, true, "", .5, "경기장 테스트",
+                                    {1180, 1094, 1122, 1086, 1129, 1116, 1252, 1040, 1022});
+    std::map<std::string, std::string> titles;
+    for (const auto& [recording, frames] : captures) titles[recording] = "촬영 " + recording.substr(1);
+    retitle(stadium, titles);
+    const auto practice = fakeExport(exports, "2026-10-14-1012-7c40e2d1", "2026-10-14T01:12:00Z", "pp", {{"photos", 48}}, true, true, "", .5, "연습장 사진", {148});
+    retitle(practice, {{"photos", "연습장 사진"}});
+    auto project = createProject(root / u8"공 검출 2026-10", "공 검출 2026-10");
+    project.exports = {stadium, practice};
+    for (const auto& [recording, frames] : captures) project.assignment["ps/" + recording] = "train";
+    project.assignment["ps/c07"] = "val"; project.assignment["ps/c08"] = "test"; project.assignment["ps/c09"] = "test";
+    project.assignment["pp/photos"] = "train";
+    auto choices = defaultChoices(16);
+    choices[1].on = true;
+    project.settings = choicesJson(choices);
+    saveProject(project);
+    createProject(root / u8"빈 프로젝트", "빈 프로젝트");
+    const auto merged = merge({readExport(stadium), readExport(practice)});
+    const auto folder = project.folder.generic_u8string();
+    std::cout << Json({{"project", std::string(folder.begin(), folder.end())}, {"images", int(merged.frames.size())}}).dump() << "\n";
+    return 0;
+}
+
 // argv is ANSI even when compiled with /utf-8, so the arguments come from the wide command line.
 int main() {
     try {
@@ -462,6 +502,7 @@ int main() {
         const auto freeArguments = [](wchar_t** list) { LocalFree(list); };
         const std::unique_ptr<wchar_t*[], decltype(freeArguments)> arguments(CommandLineToArgvW(GetCommandLineW(), &count), freeArguments);
         if (count >= 2 && std::wstring(arguments[1]) == L"--write") return writeMode(count, arguments.get());
+        if (count >= 2 && std::wstring(arguments[1]) == L"--write-fixture") return fixtureMode(count, arguments.get());
         const auto root = fs::temp_directory_path() / ("boccia-trainer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         fs::create_directories(root);
         exportTests(root);

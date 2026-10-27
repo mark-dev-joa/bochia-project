@@ -4,6 +4,8 @@
 #include <cmath>
 #include <ctime>
 #include <fstream>
+#include <iostream>
+#include <set>
 #include <stdexcept>
 
 namespace boccia::trainer {
@@ -54,10 +56,11 @@ void App::openProject(const fs::path& folder) {
         project_ = std::move(project);
         tab_ = Tab::Data;
         error_.clear();
+        reload();
         remember();
     } catch (const std::exception& failure) { error_ = failure.what(); }
 }
-void App::closeProject() { remember(); project_.reset(); tab_ = Tab::Data; }
+void App::closeProject() { remember(); project_.reset(); tab_ = Tab::Data; reads_.clear(); merged_ = {}; view_ = {}; }
 void App::chooseProject() {
     const auto paths = ui::pick(L"학습 프로젝트 폴더 열기", true);
     if (!paths.empty()) openProject(paths.front());
@@ -113,7 +116,9 @@ void App::dropped(std::vector<fs::path> paths) {
         const auto& folder = paths.front();
         if (fs::is_regular_file(folder / "boccia-training.json")) openProject(folder);
         else error_ = "학습 프로젝트 폴더가 아닙니다: " + shown(folder);
+        return;
     }
+    if (tab_ == Tab::Data) addExports(std::move(paths));
 }
 
 // ---- drawing
@@ -186,6 +191,7 @@ void App::statusBar() {
     ImGui::Dummy({width, 28}); auto draw = ImGui::GetWindowDrawList();
     draw->AddLine(origin, {origin.x + width, origin.y}, theme::line);
     if (!project_) return;
+    if (tab_ == Tab::Data) dataStatus(draw, origin);
     const std::string where = ui::tailFit(shown(project_->folder), width * .45f, theme::caption, nullptr);
     const float x = origin.x + width - 14 - theme::extent(where, theme::caption).x;
     theme::write(draw, {x, origin.y + 14 - theme::caption / 2}, theme::text3, where, theme::caption);
@@ -269,8 +275,11 @@ void App::draw() {
         ImGui::BeginChild("ProjectStart", {0, body}, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse); welcomePage(); ImGui::EndChild();
     } else {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::bg0);
-        ImGui::BeginChild("Page", {0, body});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {28, 22});
+        ImGui::BeginChild("Page", {0, body}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        if (tab_ == Tab::Data) dataPage();
         ImGui::EndChild();
+        ImGui::PopStyleVar();
         ImGui::PopStyleColor();
     }
     statusBar();
@@ -280,6 +289,275 @@ void App::draw() {
     ImGui::End();
     centers_ = drawing_;
     if (later_) { auto action = std::move(later_); later_ = nullptr; action(); }
+}
+
+// ---- the 자료 tab (design/trainer/shots/data.png)
+namespace {
+// The trainer's split colours follow its mockup (PLAN-2.md decision 2): train, validation, test.
+constexpr ImU32 splitColors[3] = {theme::rgb(0x5b9dff), theme::rgb(0xf5b544), theme::rgb(0xc084fc)};
+constexpr ImU32 splitSoft[3] = {theme::rgb(0x5b9dff, 46), theme::rgb(0xf5b544, 41), theme::rgb(0xc084fc, 41)};
+constexpr const char* splitLabels[3] = {"학습", "검증", "평가"};
+std::string grouped(long long value) {
+    std::string digits = std::to_string(value < 0 ? -value : value), result;
+    for (size_t i = 0; i < digits.size(); ++i) { if (i && (digits.size() - i) % 3 == 0) result += ','; result += digits[i]; }
+    return value < 0 ? "-" + result : result;
+}
+int splitIndex(const std::string& split) {
+    for (int i = 0; i < 3; ++i) if (split == splitNames[size_t(i)]) return i;
+    return -1;
+}
+}
+// The mockup's segmented control (.seg): a dark box, 24 px buttons with soft colour when on. colors null: a neutral on.
+// Returns the index pressed, or -1. ids gets the centre of each button under "<id>/<label>".
+static int segment(const std::string& id, int value, const char* const* labels, int count, const ImU32* colors, const ImU32* soft,
+            std::map<std::string, ImVec2>& ids) {
+    auto draw = ImGui::GetWindowDrawList(); const ImVec2 at = ImGui::GetCursorScreenPos();
+    float width = 2 * 3 + float(count - 1) * 2;
+    std::vector<float> widths;
+    for (int i = 0; i < count; ++i) { widths.push_back(theme::extent(labels[i], theme::caption).x + 22); width += widths.back(); }
+    draw->AddRectFilled(at, {at.x + width, at.y + 30}, theme::bg0, 7); draw->AddRect(at, {at.x + width, at.y + 30}, theme::line, 7);
+    int pressed = -1; float x = at.x + 3;
+    for (int i = 0; i < count; ++i) {
+        ImGui::SetCursorScreenPos({x, at.y + 3});
+        if (ImGui::InvisibleButton((id + "/" + labels[i]).c_str(), {widths[size_t(i)], 24}) && i != value) pressed = i;
+        const bool hovered = ImGui::IsItemHovered();
+        ids[id + "/" + labels[i]] = {x + widths[size_t(i)] / 2, at.y + 15};
+        const bool on = i == value;
+        if (on) draw->AddRectFilled({x, at.y + 3}, {x + widths[size_t(i)], at.y + 27}, colors ? soft[i] : theme::bg4, 5);
+        const ImU32 ink = on ? (colors ? colors[i] : theme::text) : hovered ? theme::text2 : theme::text3;
+        theme::write(draw, {x + 11, at.y + 15 - theme::caption / 2}, ink, labels[i], theme::caption);
+        x += widths[size_t(i)] + 2;
+    }
+    ImGui::SetCursorScreenPos(at); ImGui::Dummy({width, 30});
+    return pressed;
+}
+void App::save() {
+    try { saveProject(*project_); } catch (const std::exception& failure) { error_ = failure.what(); }
+}
+void App::reload() {
+    if (!project_) return;
+    const auto started = std::chrono::steady_clock::now();
+    reads_ = readExports(project_->exports);
+    std::vector<ExportInfo> infos;
+    for (const auto& read : reads_) if (read.ok) infos.push_back(read.info);
+    merged_ = merge(infos);
+    view_ = buildDataView(reads_, merged_, resolveAssignment(merged_, project_->assignment));
+    if (config_.hidden)
+        std::cout << "reload " << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << " ms · exports "
+                  << view_.exports << " · images " << view_.images << std::endl;
+}
+void App::addExports(std::vector<fs::path> chosen) {
+    if (!project_) return;
+    const auto key = [](const fs::path& folder) {
+        auto text = fs::absolute(folder).lexically_normal().generic_wstring();
+        std::transform(text.begin(), text.end(), text.begin(), ::towlower);
+        while (!text.empty() && text.back() == L'/') text.pop_back();
+        return text;
+    };
+    size_t added = 0;
+    for (const auto& folder : chosen) {
+        if (!fs::is_directory(folder)) continue;   // a file dropped on the tab is not an export
+        try {
+            for (const auto& found : exportFoldersIn(folder)) {
+                if (std::any_of(project_->exports.begin(), project_->exports.end(), [&](const fs::path& known) { return key(known) == key(found); })) continue;
+                project_->exports.push_back(fs::absolute(found).lexically_normal());
+                ++added;
+            }
+        } catch (const std::exception& failure) { error_ = failure.what(); }
+    }
+    if (!added) return;
+    save();
+    reload();
+    // Decision 5: with nothing assigned yet, the first exports get the proposal at once.
+    const auto withImages = std::count_if(merged_.units.begin(), merged_.units.end(), [](const Unit& unit) { return unit.images > 0; });
+    if (project_->assignment.empty() && withImages >= 3) proposeAll();
+}
+void App::removeExport(size_t index) {
+    if (!project_ || index >= project_->exports.size()) return;
+    // The units only this export had lose their split; a unit another export still has keeps it.
+    std::set<std::string> ids;
+    if (index < reads_.size() && reads_[index].ok)
+        for (const auto& item : reads_[index].info.items) ids.insert(reads_[index].info.projectId + "/" + item.recording);
+    project_->exports.erase(project_->exports.begin() + std::ptrdiff_t(index));
+    reload();
+    std::set<std::string> kept;
+    for (const auto& unit : merged_.units) { kept.insert(unit.id); kept.insert(unit.aliases.begin(), unit.aliases.end()); }
+    for (const auto& id : ids) if (!kept.contains(id)) project_->assignment.erase(id);
+    save();
+    reload();
+}
+void App::assign(const std::string& unit, const std::string& split) {
+    if (!project_) return;
+    // The unit's aliases give up their own entries, so the unit and its aliases agree from now on.
+    for (const auto& merged : merged_.units)
+        if (merged.id == unit) for (const auto& alias : merged.aliases) project_->assignment.erase(alias);
+    project_->assignment[unit] = split;
+    save();
+    reload();
+}
+void App::proposeAll() {
+    if (!project_) return;
+    try { project_->assignment = proposeSplit(merged_.units); } catch (const std::exception& failure) { error_ = failure.what(); return; }
+    save();
+    reload();
+}
+void App::dataPage() {
+    auto draw = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos(); const float width = ImGui::GetContentRegionAvail().x;
+    // The heading, the counts and the two buttons.
+    theme::write(draw, {origin.x, origin.y + 14 - 10}, theme::text, "자료", theme::heading, theme::bold);
+    float right = origin.x + width;
+    const auto buttonWidth = [](const char* label) { return theme::extent(label, theme::base).x + 22 + 22; };
+    const float addWidth = buttonWidth("내보내기 추가"), proposeWidth = buttonWidth("자동 배분");
+    right -= addWidth;
+    ImGui::SetCursorScreenPos({right, origin.y});
+    if (theme::button("내보내기 추가", {addWidth, 28}, false, theme::Icon::Plus))
+        later_ = [this] { addExports(ui::pick(L"라벨러 내보내기 폴더 추가", true, true)); };
+    mark("내보내기 추가");
+    right -= 8 + proposeWidth;
+    ImGui::SetCursorScreenPos({right, origin.y});
+    const auto withImages = std::count_if(merged_.units.begin(), merged_.units.end(), [](const Unit& unit) { return unit.images > 0; });
+    if (theme::button("자동 배분", {proposeWidth, 28}, false, theme::Icon::Refresh, withImages >= 3)) later_ = [this] { proposeAll(); };
+    mark("자동 배분");
+    const std::string counts = "내보내기 " + grouped(view_.exports) + "개 · 이미지 " + grouped(view_.images) + "장 · 공 " + grouped(view_.balls) + "개";
+    theme::write(draw, {right - 14 - theme::extent(counts, theme::caption).x, origin.y + 14 - theme::caption / 2}, theme::text3, counts, theme::caption);
+    float y = origin.y + 28 + 16;
+    // The split card: each split's colour, name, images and percent, then the stacked bar.
+    {
+        const ImVec2 a{origin.x, y}, b{origin.x + width, y + 46};
+        draw->AddRectFilled(a, b, theme::bg1, 10); draw->AddRect(a, b, theme::line, 10);
+        const auto percents = splitPercents(view_.split);
+        float x = a.x + 16; const float mid = y + 23;
+        for (int i = 0; i < 3; ++i) {
+            draw->AddRectFilled({x, mid - 5}, {x + 10, mid + 5}, splitColors[i], 3); x += 18;
+            theme::write(draw, {x, mid - theme::caption / 2}, theme::text2, splitLabels[i], theme::caption); x += theme::extent(splitLabels[i], theme::caption).x + 8;
+            const std::string images = grouped(view_.split[size_t(i)]);
+            theme::write(draw, {x, mid - 15.f / 2}, theme::text, images, 15, theme::mono); x += theme::extent(images, 15, theme::mono).x + 8;
+            const std::string percent = std::to_string(percents[size_t(i)]) + "%";
+            theme::write(draw, {x, mid - theme::caption / 2}, theme::text3, percent, theme::caption); x += theme::extent(percent, theme::caption).x + 18;
+        }
+        const float barEnd = b.x - 16, total = float(view_.split[0] + view_.split[1] + view_.split[2]);
+        draw->AddRectFilled({x, mid - 4}, {barEnd, mid + 4}, theme::bg4, 4);
+        if (total > 0) {
+            float from = x;
+            for (int i = 0; i < 3; ++i) {
+                const float to = from + (barEnd - x) * float(view_.split[size_t(i)]) / total;
+                if (to > from) draw->AddRectFilled({from, mid - 4}, {to, mid + 4}, splitColors[i], 4,
+                                                   i == 0 ? ImDrawFlags_RoundCornersLeft : i == 2 ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersNone);
+                from = to;
+            }
+        }
+        y += 46 + 14;
+    }
+    // The table: a heading row, then for each export its group row and its units.
+    float tableHeight = 32;
+    for (const auto& group : view_.groups) tableHeight += 36 + 44 * float(group.rows.size());
+    const ImVec2 a{origin.x, y}, b{origin.x + width, y + tableHeight};
+    draw->AddRectFilled(a, b, theme::bg1, 10);
+    const float left = a.x + 16, inner = width - 32, nameEnd = left + inner - 110 - 110 - 230;
+    const float imagesEnd = nameEnd + 110, ballsEnd = imagesEnd + 110, assignX = ballsEnd + 28;
+    draw->AddRectFilled(a, {b.x, y + 32}, theme::bg2, 10, ImDrawFlags_RoundCornersTop);
+    draw->AddLine({a.x, y + 31.5f}, {b.x, y + 31.5f}, theme::line);
+    const float headMid = y + 16 - theme::caption / 2;
+    theme::write(draw, {left, headMid}, theme::text3, "자료", theme::caption);
+    theme::write(draw, {imagesEnd - theme::extent("이미지", theme::caption).x, headMid}, theme::text3, "이미지", theme::caption);
+    theme::write(draw, {ballsEnd - theme::extent("공", theme::caption).x, headMid}, theme::text3, "공", theme::caption);
+    theme::write(draw, {assignX, headMid}, theme::text3, "배정", theme::caption);
+    y += 32;
+    for (size_t g = 0; g < view_.groups.size(); ++g) {
+        const auto& group = view_.groups[g];
+        const bool last = g + 1 == view_.groups.size() && group.rows.empty();
+        draw->AddRectFilled({a.x, y}, {b.x, y + 36}, theme::bg2, last ? 10.f : 0.f, last ? ImDrawFlags_RoundCornersBottom : ImDrawFlags_None);
+        if (!last) draw->AddLine({a.x, y + 35.5f}, {b.x, y + 35.5f}, theme::line);
+        const float mid = y + 18;
+        theme::icon(draw, theme::Icon::Folder, {left + 7, mid}, 13, theme::text3);
+        float x = left + 24;
+        theme::write(draw, {x, mid - theme::caption / 2}, theme::text, group.name, theme::caption, theme::bold); x += theme::extent(group.name, theme::caption, theme::bold).x + 10;
+        if (group.missing) {
+            theme::write(draw, {x, mid - theme::caption / 2}, theme::warn, "없음", theme::caption);
+            if (!group.error.empty() && ImGui::IsMouseHoveringRect({x, y}, {x + 40, y + 36})) ImGui::SetTooltip("%s", group.error.c_str());
+        } else theme::write(draw, {x, mid - theme::caption / 2}, theme::text2, group.projectName, theme::caption);
+        // 빼기 at the right end while the row is under the mouse (decision 6); the count steps aside for it.
+        const std::string removeLabel = "빼기";
+        const float removeWidth = theme::extent(removeLabel, theme::caption).x + 20;
+        ImGui::SetCursorScreenPos({b.x - 16 - removeWidth, y + 6});
+        const bool removed = ImGui::InvisibleButton(("##remove" + std::to_string(g)).c_str(), {removeWidth, 24});
+        drawing_["빼기:" + std::to_string(g)] = {b.x - 16 - removeWidth / 2, y + 18};
+        const bool rowHovered = ImGui::IsMouseHoveringRect({a.x, y}, {b.x, y + 36}) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        if (removed) later_ = [this, g] { removeExport(g); };
+        std::string summary;
+        if (group.captures) summary = "촬영 " + grouped(group.captures) + "개";
+        if (group.folders) summary += (summary.empty() ? "" : " · ") + std::string("폴더 ") + grouped(group.folders) + "개";
+        if (!group.missing) summary += (summary.empty() ? "" : " · ") + grouped(group.images) + "장";
+        if (rowHovered) {
+            const ImVec2 r{b.x - 16 - removeWidth, y + 6};
+            draw->AddRectFilled(r, {r.x + removeWidth, r.y + 24}, ImGui::IsItemHovered() ? theme::bg4 : theme::bg3, 6);
+            draw->AddRect(r, {r.x + removeWidth, r.y + 24}, theme::line2, 6);
+            theme::write(draw, {r.x + 10, mid - theme::caption / 2}, theme::text, removeLabel, theme::caption);
+        } else if (!summary.empty())
+            theme::write(draw, {b.x - 16 - theme::extent(summary, theme::caption).x, mid - theme::caption / 2}, theme::text3, summary, theme::caption);
+        y += 36;
+        for (size_t r = 0; r < group.rows.size(); ++r) {
+            const auto& row = group.rows[r];
+            const bool lastRow = g + 1 == view_.groups.size() && r + 1 == group.rows.size();
+            if (!lastRow) draw->AddLine({a.x, y + 43.5f}, {b.x, y + 43.5f}, theme::line);
+            const float rowMid = y + 22;
+            // A grey tile for a capture, a green one for a folder of images (decision 3).
+            const bool capture = row.kind == "capture";
+            const ImU32 light = capture ? theme::rgb(0x3a4250) : theme::rgb(0x2c4a3a), dark = capture ? theme::rgb(0x232831) : theme::rgb(0x1f2a24);
+            draw->AddRectFilledMultiColor({left, rowMid - 14}, {left + 44, rowMid + 14}, light, light, dark, light);
+            float tx = left + 44 + 12;
+            const std::string sub = capture ? "카메라 " + std::to_string(row.cameras) + "대" : "일반 이미지";
+            const float titleRoom = nameEnd - tx - 12 - theme::extent(sub, theme::caption).x - 8;
+            const std::string title = ui::tailFit(row.title, std::max(20.f, titleRoom), theme::base, theme::bold);
+            theme::write(draw, {tx, rowMid - theme::base / 2}, theme::text, title, theme::base, theme::bold);
+            tx += theme::extent(title, theme::base, theme::bold).x + 8;
+            theme::write(draw, {tx, rowMid - theme::caption / 2 + 1}, theme::text3, sub, theme::caption);
+            const std::string images = grouped(row.images), balls = grouped(row.balls);
+            theme::write(draw, {imagesEnd - theme::extent(images, theme::base, theme::mono).x, rowMid - theme::base / 2}, theme::text, images, theme::base, theme::mono);
+            theme::write(draw, {ballsEnd - theme::extent(balls, theme::base, theme::mono).x, rowMid - theme::base / 2}, theme::text, balls, theme::base, theme::mono);
+            ImGui::SetCursorScreenPos({assignX, rowMid - 15});
+            const int pressed = segment(row.unit, splitIndex(row.split), splitLabels, 3, splitColors, splitSoft, drawing_);
+            if (pressed >= 0) later_ = [this, unit = row.unit, pressed] { assign(unit, splitNames[size_t(pressed)]); };
+            y += 44;
+        }
+    }
+    draw->AddRect(a, b, theme::line, 10);
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({width, y - origin.y});
+}
+// The status line of the 자료 tab: the images counted once, then each problem with its count; the warnings list their
+// items when the mouse is over them.
+void App::dataStatus(ImDrawList* draw, ImVec2 origin) {
+    float x = origin.x + 14; const float mid = origin.y + 14 - theme::caption / 2;
+    const auto part = [&](const std::string& text, ImU32 color, const std::vector<std::string>* tip) {
+        theme::write(draw, {x, mid}, color, text, theme::caption);
+        const float w = theme::extent(text, theme::caption).x;
+        if (tip && !tip->empty() && ImGui::IsMouseHoveringRect({x, origin.y}, {x + w, origin.y + 28})) {
+            std::string lines;
+            for (size_t i = 0; i < tip->size() && i < 20; ++i) lines += (i ? "\n" : "") + (*tip)[i];
+            ImGui::SetTooltip("%s", lines.c_str());
+        }
+        x += w;
+    };
+    part("이미지 " + grouped(view_.images) + "장 · 같은 이미지는 한 번만 셈", theme::text3, nullptr);
+    std::vector<std::string> unassigned, missing, different, joined;
+    for (const auto& group : view_.groups) {
+        if (group.missing) missing.push_back(shown(group.folder));
+        for (const auto& row : group.rows) if (row.split.empty() && row.images > 0) unassigned.push_back(row.title);
+    }
+    std::vector<std::string> conflicts;
+    for (const auto& id : view_.conflicts)
+        for (const auto& unit : merged_.units) if (unit.id == id) conflicts.push_back(unit.title);
+    for (const auto& warning : view_.warnings) {
+        if (warning.starts_with("같은 프레임의 이미지가")) different.push_back(warning);
+        else if (warning.starts_with("같은 이미지가 있는 자료를")) joined.push_back(warning);
+    }
+    if (view_.unassigned) part(" · 배정 안 됨 " + grouped(view_.unassigned), theme::hold, &unassigned);
+    if (!view_.conflicts.empty()) part(" · 배정 엇갈림 " + grouped(static_cast<long long>(view_.conflicts.size())), theme::hold, &conflicts);
+    if (view_.missing) part(" · 없는 내보내기 " + grouped(view_.missing), theme::hold, &missing);
+    if (view_.differentImages) part(" · 다른 이미지 " + grouped(view_.differentImages), theme::hold, &different);
+    if (view_.joined) part(" · 합친 자료 " + grouped(view_.joined), theme::hold, &joined);
 }
 
 // ---- hidden checks
@@ -332,6 +610,63 @@ bool App::selfCheckStep(const std::string& which, int step) {
             std::error_code ignored; fs::remove_all(checkFolder_, ignored);
             return false;
         }
+        }
+        return false;
+    }
+    if (which == "data") {
+        const auto saved = [this] { return loadProject(project_->folder).assignment; };
+        switch (step) {
+        case 0:
+            expect(project_.has_value() && tab_ == Tab::Data, "the fixture project must open on 자료");
+            expect(view_.split == std::array<int, 3>{3669, 498, 1050} && view_.groups.size() == 2 && view_.groups[0].rows.size() == 9 &&
+                   view_.groups[1].rows.size() == 1 && view_.ready, "the fixture must show the shot's split, groups and rows");
+            click("ps/c01/평가");
+            return true;
+        case 1:
+            expect(saved().at("ps/c01") == "test", "평가 on 촬영 01 must be saved");
+            click("자동 배분");
+            return true;
+        case 2: {
+            expect(saved() == proposeSplit(merged_.units), "자동 배분 must save the proposal");
+            // A hub's exports folder: one worker, two collects of one recording, a collect still arriving and the hub's stores.
+            checkFolder_ = fs::temp_directory_path() / ("boccia-trainer-hub-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            const auto worker = checkFolder_ / "hub" / "exports" / fromUtf8("김주년@Joonyeon");
+            const auto collect = [&](const std::string& name, const std::string& created, int frames) {
+                Json list = Json::array();
+                for (int i = 0; i < frames; ++i)
+                    list.push_back({{"key", "r1/camera-0/" + std::to_string(i)}, {"recording", "r1"}, {"camera", "camera-0"}, {"frame", i},
+                                    {"file_name", "images/r1_" + std::to_string(i) + ".png"}, {"sha256", "hub-r1-" + std::to_string(i)}, {"boxes", 2}});
+                fs::create_directories(worker / name);
+                std::ofstream(worker / name / "manifest.json", std::ios::binary)
+                    << Json({{"format", "boccia-labeler-export-1"}, {"created_at", created}, {"fingerprint", name},
+                             {"project", {{"id", "hp"}, {"name", "허브 촬영"}}}, {"items", Json::array({{{"recording", "r1"}, {"title", "촬영 01"}, {"kind", "capture"}}})},
+                             {"formats", {{"yolo", true}, {"coco_detection", true}}}, {"frames", list}}).dump();
+            };
+            collect("2026-10-26-2111-af77368a", "2026-10-26T12:28:40Z", 3);
+            collect("2026-10-27-1008-af77368a", "2026-10-27T01:08:32Z", 4);
+            collect(".2026-10-27-1100-af77368a.1a2b3c4d.part", "2026-10-27T02:00:00Z", 5);
+            fs::create_directories(checkFolder_ / "hub" / "exports" / "files"); fs::create_directories(checkFolder_ / "hub" / "exports" / "jobs");
+            dropped({checkFolder_ / "hub" / "exports"});
+            expect(project_->exports.size() == 4 && view_.images == 5217 + 4, "the hub's two finished collects must be added, their recording once");
+            dropped({checkFolder_ / "hub" / "exports"});
+            expect(project_->exports.size() == 4, "the same collects dropped again must not be added twice");
+            expect(view_.unassigned == 1 && !view_.ready, "a new unit after a split must wait unassigned");
+            assign("hp/r1", "train");
+            expect(view_.ready, "assigning the new unit must make the data ready");
+            // One collect moved away: its group shows 없음 and training is blocked until it is taken out.
+            fs::rename(worker / "2026-10-26-2111-af77368a", worker / "moved-away");
+            reload();
+            expect(view_.groups[2].missing && view_.groups[2].rows.empty() && !view_.ready, "a moved export must show 없음 and block training");
+            waitFrames_ = 2;
+            return true;
+        }
+        case 3:
+            click("빼기:2");
+            return true;
+        case 4:
+            expect(project_->exports.size() == 3 && view_.ready && saved().at("hp/r1") == "train", "빼기 must take the missing export out and keep the other's split");
+            { std::error_code ignored; fs::remove_all(checkFolder_, ignored); }
+            return false;
         }
         return false;
     }
