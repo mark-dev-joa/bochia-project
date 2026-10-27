@@ -269,7 +269,7 @@ add_custom_command(TARGET labeler_engine_tests POST_BUILD
 add_test(NAME labeler_engine COMMAND labeler_engine_tests)
 
 # Boccia Trainer (design/trainer/DESIGN.md): the training project core and its tests.
-add_library(trainer_core STATIC src/trainer_project.cpp)
+add_library(trainer_core STATIC src/trainer_project.cpp src/trainer_jobs.cpp)
 target_include_directories(trainer_core PUBLIC src "${DEPENDENCY_ROOT}/nlohmann/include")
 add_executable(trainer_tests tests/trainer_tests.cpp)
 target_link_libraries(trainer_tests PRIVATE trainer_core shell32)

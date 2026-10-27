@@ -1,6 +1,7 @@
 // Tests of the training project core (design/trainer/DESIGN.md). The exports here are small fakes: the core never
 // decodes an image, so the PNG files hold a few bytes.
 #include "trainer_project.hpp"
+#include "trainer_jobs.hpp"
 #include <algorithm>
 #include <chrono>
 #include <fstream>
@@ -404,6 +405,40 @@ void dataViewTests(const fs::path& root) {
     check(loadProject(project.folder).settings == project.settings, "the model settings must be saved with the project");
 }
 
+void jobsTests() {
+    check(defaultBatch(4, 16) == 4 && defaultBatch(4, 15.6) == 3 && defaultBatch(4, 8) == 2 && defaultBatch(4, 2) == 1 && defaultBatch(-1, 8) == -1,
+          "the batch must shrink with the GPU memory below 16 GB");
+    const auto choices = defaultChoices(16);
+    check(choices.size() == 4 && choices[0].on && !choices[1].on && choices[0].epochs == 40 && choices[0].input == 1280 && choices[3].epochs == 12,
+          "the defaults must follow DESIGN.md");
+    check(runTitle(choices[0]) == "YOLO26 n · 40 에폭" && runTitle(choices[1]) == "D-FINE-S · 24 에폭", "run titles");
+    auto edited = choices; edited[1].on = true; edited[1].epochs = 30;
+    check(choicesFrom(choicesJson(edited), 16)[1].epochs == 30 && choicesFrom(Json::object(), 8)[1].batch == 2, "choices must round-trip");
+    check(startedLabel("2026-10-14T14:02:00") == "10-14 14:02", "started label");
+    check(durationLabel(1080, false) == "18분" && durationLabel(1461, true) == "약 24분" && durationLabel(3900, false) == "1시간 5분" &&
+          durationLabel(20, false) == "1분 미만", "durations");
+    double now = 0; FakeJobs running("running", [&] { return now; });
+    const auto runs = running.runs();
+    check(runs.size() == 4 && stateLabel(runs[0]) == "학습 중 17/40" && stateLabel(runs[1]) == "대기" && stateLabel(runs[2]) == "완료" &&
+          stateLabel(runs[3]) == "중단 · 22/40" && running.running(), "the running sample");
+    const auto progress = progressOf(runs[0], running.detail(runs[0].id));
+    check(progress.bestEpoch == 16 && progress.bestMap == .962 && durationLabel(progress.elapsed, false) == "18분" &&
+          durationLabel(progress.remaining, true) == "약 24분", "progress must follow decision 15");
+    FakeJobs result("result", [&] { return now; });
+    const auto evaluation = result.detail(result.runs()[0].id).evaluation;
+    check(evaluation && evaluation->balls == 2062 && evaluation->cameras.size() == 3 && warnCamera(*evaluation) == 2, "the result sample");
+    // start, advance, stop
+    FakeJobs fresh("empty", [&] { return now; });
+    check(fresh.runs().empty() && !fresh.running(), "an empty scenario has no runs");
+    auto two = defaultChoices(16); two[0].epochs = 3; two[1].on = true; two[1].epochs = 2;
+    fresh.start({two[0], two[1]}, Dataset{});
+    now = .12; fresh.tick();
+    check(fresh.runs()[0].choice.model == "yolo26" && fresh.runs()[0].state == RunState::Running && fresh.runs()[0].epoch == 2 &&
+          fresh.runs()[1].state == RunState::Waiting, "a started queue must run the first and wait the second");
+    fresh.stop();
+    check(fresh.runs().size() == 1 && stateLabel(fresh.runs()[0]) == "중단 · 2/3" && !fresh.running(), "stop must keep the run and drop the waiting one");
+}
+
 // --write <project folder> <export folder>...: the dataset definition of real exports, for the loader check (Task 6).
 int writeMode(int count, wchar_t** arguments) {
     if (count < 4) throw std::runtime_error("사용법: trainer_tests.exe --write <프로젝트 폴더> <내보내기 폴더>...");
@@ -435,8 +470,9 @@ int main() {
         datasetTests(root);
         projectTests(root);
         dataViewTests(root);
+        jobsTests();
         fs::remove_all(root);
-        std::cout << "PASS: export manifests, merge, split, dataset, project file, data view\n";
+        std::cout << "PASS: export manifests, merge, split, dataset, project file, data view, jobs\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << "\n";
