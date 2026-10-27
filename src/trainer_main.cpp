@@ -136,7 +136,8 @@ int main() {
                 std::cout << "PASS: trainer " << view << " rendered without GL errors" << std::endl;
                 glfwSetWindowShouldClose(window, true);
             }
-            if (hidden && (!app.error().empty() || std::chrono::steady_clock::now() - start > std::chrono::seconds(timeoutSeconds)))
+            // A capture fails on any error shown; a self-test checks the errors it expects itself.
+            if (hidden && ((selfTest.empty() && !app.error().empty()) || std::chrono::steady_clock::now() - start > std::chrono::seconds(timeoutSeconds)))
                 throw std::runtime_error(app.error().empty() ? "시간 초과" : app.error());
             glfwSwapBuffers(window);
         }

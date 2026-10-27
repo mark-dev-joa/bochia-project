@@ -96,6 +96,7 @@ private:
     int selectedRun_ = 0;
     std::string startLabel_; bool startEnabled_ = false;   // the start button as drawn last frame, for the hidden checks
     bool closeAsked_ = false, closeApproved_ = false, closeShown_ = false;
+    bool projectMenuShown_ = false;                                // the project menu was drawn last frame
     Tab tab_ = Tab::Data;
     Json recent_ = Json::array();
     std::string error_;

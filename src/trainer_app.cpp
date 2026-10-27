@@ -29,7 +29,8 @@ std::string gpuLabel(const hub::Gpu& gpu) {
 }
 
 App::App(Config config) : config_(std::move(config)) {
-    if (!config_.recent.empty() && fs::is_regular_file(config_.recent)) {
+    std::error_code unreadable;
+    if (!config_.recent.empty() && fs::is_regular_file(config_.recent, unreadable)) {
         try {
             std::ifstream input(config_.recent, std::ios::binary);
             auto list = Json::parse(input);
@@ -115,15 +116,19 @@ void App::createProject() {
     createWanted_ = false;
     openProject(folder);
 }
+// Called from GLFW's drop callback: nothing may leave it as an exception.
 void App::dropped(std::vector<fs::path> paths) {
     if (paths.empty()) return;
-    if (!project_) {
-        const auto& folder = paths.front();
-        if (fs::is_regular_file(folder / "boccia-training.json")) openProject(folder);
-        else error_ = "학습 프로젝트 폴더가 아닙니다: " + shown(folder);
-        return;
-    }
-    if (tab_ == Tab::Data) addExports(std::move(paths));
+    try {
+        if (!project_) {
+            const auto& folder = paths.front();
+            std::error_code unreadable;
+            if (fs::is_regular_file(folder / "boccia-training.json", unreadable)) openProject(folder);
+            else error_ = "학습 프로젝트 폴더가 아닙니다: " + shown(folder);
+            return;
+        }
+        if (tab_ == Tab::Data) addExports(std::move(paths));
+    } catch (const std::exception& failure) { error_ = failure.what(); }
 }
 
 // ---- drawing
@@ -150,14 +155,16 @@ void App::topBar() {
     draw->AddLine({x + .5f, origin.y + 13}, {x + .5f, origin.y + 35}, theme::line2); x += 14;
     ImGui::SetCursorScreenPos({x, origin.y + 9});
     bool clicked = false;
-    x += ui::projectButton(project_->name, shown(project_->folder), true, &clicked) + 18;
+    x += ui::projectButton(project_->name, shown(project_->folder), canClose(), &clicked) + 18;
     mark("##projectButton");
     if (clicked) ImGui::OpenPopup("##projectMenu");
     ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 4});
     ImGui::SetNextWindowSizeConstraints({240, 0}, {FLT_MAX, FLT_MAX});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {6, 6}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 4}); ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 8);
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(theme::line2));
+    projectMenuShown_ = false;
     if (ImGui::BeginPopup("##projectMenu")) {
+        projectMenuShown_ = true;
         const std::string current = shown(project_->folder);
         if (ImGui::MenuItem("새 학습 프로젝트")) later_ = [this] { beginCreate(); };
         if (ImGui::MenuItem("프로젝트 열기")) later_ = [this] { chooseProject(); };
@@ -294,7 +301,8 @@ void App::draw() {
     ImGui::PopStyleVar();
     ImGui::End();
     centers_ = drawing_;
-    if (later_) { auto action = std::move(later_); later_ = nullptr; action(); }
+    // An action that fails leaves its error on the screen; it never ends the frame or the window.
+    if (later_) { auto action = std::move(later_); later_ = nullptr; try { action(); } catch (const std::exception& failure) { error_ = failure.what(); } }
 }
 
 // ---- the 자료 tab (design/trainer/shots/data.png)
@@ -363,7 +371,8 @@ void App::addExports(std::vector<fs::path> chosen) {
     };
     size_t added = 0;
     for (const auto& folder : chosen) {
-        if (!fs::is_directory(folder)) continue;   // a file dropped on the tab is not an export
+        std::error_code unreadable;
+        if (!fs::is_directory(folder, unreadable)) continue;   // a file dropped on the tab is not an export
         try {
             for (const auto& found : exportFoldersIn(folder)) {
                 if (std::any_of(project_->exports.begin(), project_->exports.end(), [&](const fs::path& known) { return key(known) == key(found); })) continue;
@@ -963,27 +972,39 @@ namespace {
 void expect(bool condition, const std::string& message) { if (!condition) throw std::runtime_error("점검 실패: " + message); }
 }
 bool App::selfCheckStep(const std::string& which, int step) {
+    // An error on the screen fails a check, except where the check makes one on purpose.
+    if (!error_.empty() && !(which == "start" && step == 1)) throw std::runtime_error(error_);
     if (which == "start") {
         switch (step) {
         case 0:
             expect(!project_, "the start screen must come first");
+            // A folder the app may not look into is no project: an error to read, not a crash (final review).
+            dropped({fs::path(L"C:/System Volume Information/boccia")});
+            expect(error_.find("학습 프로젝트 폴더가 아닙니다") != std::string::npos, "a dropped folder that cannot be read must give an error");
+            error_.clear();
+            later_ = [] { throw std::runtime_error("점검 오류"); };   // an action that fails must leave an error, not close the window
+            waitFrames_ = 2;
+            return true;
+        case 1:
+            expect(error_ == "점검 오류", "a failing action must show its error");
+            error_.clear();
             checkFolder_ = fs::temp_directory_path() / ("boccia-trainer-ui-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
             fs::create_directories(checkFolder_);
             config_.location = checkFolder_;   // never Documents in a hidden check
             location_[0] = 0;
             click("새 학습 프로젝트");
             return true;
-        case 1:
+        case 2:
             expect(createWanted_ && dialogShown_, "새 학습 프로젝트 must open its dialog");
             expect(fromUtf8(location_) == checkFolder_.make_preferred(), "the hidden check's location must be the temporary folder");
             ImGui::GetIO().AddInputCharactersUTF8("점검 프로젝트");
             waitFrames_ = 4;
             return true;
-        case 2:
+        case 3:
             expect(std::string(name_) == "점검 프로젝트", "the name must be typed into the dialog");
             press(ImGuiKey_Enter);
             return true;
-        case 3: {
+        case 4: {
             expect(project_.has_value() && !createWanted_, "Enter must make and open the project");
             expect(itemCenter("자료").x > 0 && itemCenter("학습").x > 0, "the top bar must show the two tabs");
             const auto file = checkFolder_ / fromUtf8("점검 프로젝트") / "boccia-training.json";
@@ -1101,23 +1122,27 @@ bool App::selfCheckStep(const std::string& which, int step) {
         case 0:
             if (!jobs_) jobs_ = std::make_unique<FakeJobs>("running", [] { return glfwGetTime(); });
             expect(jobs_->running() && !canClose(), "the close check needs a run going");
+            click("##projectButton");   // switching projects during a run must not be possible (final review)
+            return true;
+        case 1:
+            expect(!projectMenuShown_, "the project menu must stay closed while a run goes");
             glfwSetWindowShouldClose(glfwGetCurrentContext(), true);
             waitFrames_ = 3;
             return true;
-        case 1:
+        case 2:
             expect(closeAsked_ && closeShown_, "closing during a run must ask");
             click("계속");
             return true;
-        case 2:
+        case 3:
             expect(!closeAsked_ && !closeApproved_ && !glfwWindowShouldClose(glfwGetCurrentContext()) && jobs_->running(), "계속 must keep the window and the run");
             glfwSetWindowShouldClose(glfwGetCurrentContext(), true);
             waitFrames_ = 3;
             return true;
-        case 3:
+        case 4:
             expect(closeShown_, "closing again must ask again");
             click("중단하고 종료");
             return true;
-        case 4:
+        case 5:
             expect(closeApproved_ && !jobs_->running() && stateLabel(jobs_->runs()[0]) == "중단 · 17/40", "중단하고 종료 must stop the run and close");
             return false;
         }
