@@ -428,6 +428,7 @@ void jobsTests() {
     FakeJobs result("result", [&] { return now; });
     const auto evaluation = result.detail(result.runs()[0].id).evaluation;
     check(evaluation && evaluation->balls == 2062 && evaluation->cameras.size() == 3 && warnCamera(*evaluation) == 2, "the result sample");
+    check(progressOf(result.runs()[0], result.detail(result.runs()[0].id)).bestEpoch == 37, "the result sample's best epoch must be 37 (result.png)");
     // start, advance, stop
     FakeJobs fresh("empty", [&] { return now; });
     check(fresh.runs().empty() && !fresh.running(), "an empty scenario has no runs");

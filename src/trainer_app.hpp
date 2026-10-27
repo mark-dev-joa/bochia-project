@@ -44,11 +44,28 @@ public:
     void assign(const std::string& unit, const std::string& split);
     void proposeAll();                                              // the whole assignment proposed again
     const DataView& dataView() const { return view_; }
+    // the 학습 tab
+    void startTraining();                                           // checkAssignment, writeDataset, then the chosen models in turn
+    void stopTraining();
+    void selectRunForCapture(int index);
+    // closing while a job runs (design: "중단하고 종료")
+    void askClose();
+    bool closeApproved() const { return closeApproved_; }
 private:
     void reload();                                                  // exports read, merged, assignment resolved, view built
     void save();
     void dataPage();
     void dataStatus(ImDrawList* draw, ImVec2 origin);
+    void trainPage();
+    void modelPanel(float height);
+    void runList();
+    void runDetail(const RunSummary& run);
+    void progressPanel(const RunSummary& run, const RunDetail& detail);
+    void resultPanel(const RunSummary& run, const Evaluation& evaluation);
+    void trainStatus(ImDrawList* draw, ImVec2 origin);
+    void closeDialog();
+    void saveChoices();
+    std::vector<std::string> blockers() const;                      // why 학습 시작 is off, as short labels
     // project
     void openProject(const std::filesystem::path& folder);
     void closeProject();
@@ -73,6 +90,12 @@ private:
     std::vector<ExportRead> reads_;
     Merged merged_;
     DataView view_;
+    Resolved resolved_;
+    std::vector<ModelChoice> choices_;
+    std::unique_ptr<Jobs> jobs_;                                    // null: no way to train yet (stage 3 plugs the workers in)
+    int selectedRun_ = 0;
+    std::string startLabel_; bool startEnabled_ = false;   // the start button as drawn last frame, for the hidden checks
+    bool closeAsked_ = false, closeApproved_ = false, closeShown_ = false;
     Tab tab_ = Tab::Data;
     Json recent_ = Json::array();
     std::string error_;

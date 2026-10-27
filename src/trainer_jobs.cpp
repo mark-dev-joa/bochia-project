@@ -104,7 +104,7 @@ std::vector<EpochPoint> epochs(int count, double seconds, int best) {
     for (int epoch = 1; epoch <= count; ++epoch) {
         double value = curve(std::min(epoch, best));
         if (epoch > best) value -= .001 * (epoch - best);   // after the best epoch the validation falls back a little
-        points.push_back({epoch, std::round(value * 1000) / 1000, seconds});
+        points.push_back({epoch, value, seconds});   // not rounded: the curve still rises by less than .001 near its top
     }
     return points;
 }

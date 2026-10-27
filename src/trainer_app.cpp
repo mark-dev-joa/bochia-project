@@ -1,4 +1,5 @@
 #include "trainer_app.hpp"
+#include <GLFW/glfw3.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -19,6 +20,7 @@ void setBuffer(char* buffer, size_t capacity, const std::string& value) {
     if (value.size() >= capacity) throw std::runtime_error("경로가 너무 깁니다.");
     std::copy(value.begin(), value.end(), buffer); buffer[value.size()] = 0;
 }
+double memoryGb(const hub::Gpu& gpu);
 std::string gpuLabel(const hub::Gpu& gpu) {
     if (!gpu.nvidia) return "NVIDIA GPU 없음";
     const long gb = std::lround(double(gpu.memory) / (1024.0 * 1024 * 1024));
@@ -34,10 +36,11 @@ App::App(Config config) : config_(std::move(config)) {
             if (list.is_array()) recent_ = std::move(list);
         } catch (const std::exception&) {}   // a damaged list starts empty
     }
+    if (!config_.fakeJobs.empty()) jobs_ = std::make_unique<FakeJobs>(config_.fakeJobs, [] { return glfwGetTime(); });
     if (!config_.open.empty()) openProject(config_.open);
 }
 const std::string& App::error() const { return error_; }
-bool App::canClose() const { return true; }
+bool App::canClose() const { return !(jobs_ && jobs_->running()); }
 bool App::idle() const { return frames_ >= 3 && !later_ && waitFrames_ == 0 && !mouseUp_ && !keyUp_; }
 
 void App::tick() {
@@ -45,6 +48,7 @@ void App::tick() {
     if (mouseUp_) { io.AddMouseButtonEvent(0, false); mouseUp_ = false; waitFrames_ = 4; }
     else if (keyUp_) { io.AddKeyEvent(*keyUp_, false); keyUp_.reset(); waitFrames_ = 4; }
     else if (waitFrames_ > 0) --waitFrames_;
+    if (jobs_) jobs_->tick();
 }
 
 // ---- project
@@ -56,6 +60,7 @@ void App::openProject(const fs::path& folder) {
         project_ = std::move(project);
         tab_ = Tab::Data;
         error_.clear();
+        choices_ = choicesFrom(project_->settings, memoryGb(config_.gpu));
         reload();
         remember();
     } catch (const std::exception& failure) { error_ = failure.what(); }
@@ -191,7 +196,7 @@ void App::statusBar() {
     ImGui::Dummy({width, 28}); auto draw = ImGui::GetWindowDrawList();
     draw->AddLine(origin, {origin.x + width, origin.y}, theme::line);
     if (!project_) return;
-    if (tab_ == Tab::Data) dataStatus(draw, origin);
+    if (tab_ == Tab::Data) dataStatus(draw, origin); else trainStatus(draw, origin);
     const std::string where = ui::tailFit(shown(project_->folder), width * .45f, theme::caption, nullptr);
     const float x = origin.x + width - 14 - theme::extent(where, theme::caption).x;
     theme::write(draw, {x, origin.y + 14 - theme::caption / 2}, theme::text3, where, theme::caption);
@@ -277,7 +282,7 @@ void App::draw() {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::bg0);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {28, 22});
         ImGui::BeginChild("Page", {0, body}, ImGuiChildFlags_AlwaysUseWindowPadding);
-        if (tab_ == Tab::Data) dataPage();
+        if (tab_ == Tab::Data) dataPage(); else trainPage();
         ImGui::EndChild();
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
@@ -285,6 +290,7 @@ void App::draw() {
     statusBar();
     errorOverlay();
     projectPopups();
+    closeDialog();
     ImGui::PopStyleVar();
     ImGui::End();
     centers_ = drawing_;
@@ -341,7 +347,8 @@ void App::reload() {
     std::vector<ExportInfo> infos;
     for (const auto& read : reads_) if (read.ok) infos.push_back(read.info);
     merged_ = merge(infos);
-    view_ = buildDataView(reads_, merged_, resolveAssignment(merged_, project_->assignment));
+    resolved_ = resolveAssignment(merged_, project_->assignment);
+    view_ = buildDataView(reads_, merged_, resolved_);
     if (config_.hidden)
         std::cout << "reload " << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << " ms · exports "
                   << view_.exports << " · images " << view_.images << std::endl;
@@ -560,6 +567,381 @@ void App::dataStatus(ImDrawList* draw, ImVec2 origin) {
     if (view_.joined) part(" · 합친 자료 " + grouped(view_.joined), theme::hold, &joined);
 }
 
+// ---- the 학습 tab (design/trainer/shots/run.png, result.png)
+namespace {
+double memoryGb(const hub::Gpu& gpu) {   // the rounded value the top bar shows (decision 9); 16 without a GPU to show the usual defaults
+    const double gb = double(std::lround(double(gpu.memory) / (1024.0 * 1024 * 1024)));
+    return gb > 0 ? gb : 16;
+}
+const ModelSpec* specOf(const std::string& model) {
+    for (const auto& spec : modelSpecs) if (model == spec.id) return &spec;
+    return nullptr;
+}
+std::string modelName(const ModelChoice& choice) {   // "YOLO26 n", "D-FINE-S"
+    const auto* spec = specOf(choice.model);
+    if (!spec) return choice.model;
+    return spec->yolo ? std::string(spec->name) + " " + choice.size : std::string(spec->name);
+}
+ImU32 faded(ImU32 color, bool on) {   // an unchosen model is drawn at 45% (.off)
+    if (on) return color;
+    const ImU32 alpha = (color >> IM_COL32_A_SHIFT) & 0xFF;
+    return (color & ~IM_COL32_A_MASK) | (ImU32(alpha * .45f) << IM_COL32_A_SHIFT);
+}
+// A pill: outlined, or filled softly with coloured text (.pill, .pill.ok/.ac/.hd). Returns its width; right-aligned at x.
+float pill(ImDrawList* draw, float right, float mid, const std::string& text, ImU32 ink, ImU32 fill, ImU32 outline = theme::line2) {
+    const float w = theme::extent(text, theme::caption).x + 18;
+    const ImVec2 a{right - w, mid - 10}, b{right, mid + 10};
+    if (fill) draw->AddRectFilled(a, b, fill, 10); else draw->AddRect(a, b, outline, 10);
+    theme::write(draw, {a.x + 9, mid - theme::caption / 2}, ink, text, theme::caption);
+    return w;
+}
+struct StateLook { ImU32 ink, fill, outline; };
+StateLook lookOf(RunState state) {
+    switch (state) {
+    case RunState::Running: return {theme::accent, theme::accentSoft, 0};
+    case RunState::Done: return {theme::ok, theme::okSoft, 0};
+    case RunState::Stopped: return {theme::hold, theme::holdSoft, 0};
+    case RunState::Failed: return {theme::warn, 0, theme::warn};
+    case RunState::Waiting: break;
+    }
+    return {theme::text2, 0, theme::line2};
+}
+}
+void App::saveChoices() {
+    if (!project_) return;
+    if (!project_->settings.is_object()) project_->settings = Json::object();
+    project_->settings["models"] = choicesJson(choices_)["models"];
+    save();
+}
+std::vector<std::string> App::blockers() const {
+    std::vector<std::string> reasons;
+    if (view_.unassigned) reasons.push_back("배정 안 됨 " + grouped(view_.unassigned));
+    if (!view_.conflicts.empty()) reasons.push_back("배정 엇갈림 " + grouped(static_cast<long long>(view_.conflicts.size())));
+    if (view_.missing) reasons.push_back("없는 내보내기 " + grouped(view_.missing));
+    if (!view_.ready && reasons.empty()) reasons.push_back("빈 분할");
+    if (!config_.gpu.nvidia) reasons.push_back("NVIDIA GPU 없음");
+    return reasons;
+}
+void App::startTraining() {
+    if (!project_ || !jobs_ || jobs_->running() || !view_.ready || !config_.gpu.nvidia) return;
+    std::vector<ModelChoice> chosen;
+    for (const auto& choice : choices_) {
+        const auto* spec = specOf(choice.model);
+        if (choice.on && spec && (spec->yolo ? view_.yolo : view_.coco)) chosen.push_back(choice);
+    }
+    if (chosen.empty()) return;
+    try {
+        checkAssignment(merged_, resolved_.assignment);
+        std::vector<ExportInfo> infos;
+        for (const auto& read : reads_) if (read.ok) infos.push_back(read.info);
+        const auto dataset = writeDataset(project_->folder, infos, merged_, resolved_.assignment);
+        jobs_->start(chosen, dataset);
+        selectedRun_ = 0;
+    } catch (const std::exception& failure) { error_ = failure.what(); }
+}
+void App::stopTraining() { if (jobs_) jobs_->stop(); }
+void App::selectRunForCapture(int index) { selectedRun_ = std::max(0, index); }
+void App::askClose() { closeAsked_ = true; }
+
+// The 새 학습 panel: the four models with their settings, the split counts and the start or stop button.
+void App::modelPanel(float height) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme::bg1)); ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(theme::line));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10); ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {16, 14});
+    ImGui::BeginChild("NewRun", {372, height}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    auto draw = ImGui::GetWindowDrawList();
+    const float width = ImGui::GetContentRegionAvail().x; ImVec2 at = ImGui::GetCursorScreenPos();
+    theme::write(draw, at, theme::text2, "새 학습", theme::caption, theme::bold);
+    theme::write(draw, {at.x + width - theme::extent("차례로 학습", theme::caption).x, at.y}, theme::text3, "차례로 학습", theme::caption);
+    float y = at.y + 16 + 10;
+    const bool locked = jobs_ && jobs_->running();
+    bool changed = false;
+    for (size_t m = 0; m < choices_.size(); ++m) {
+        auto& choice = choices_[m];
+        const auto* spec = specOf(choice.model);
+        if (!spec) continue;
+        const bool available = spec->yolo ? view_.yolo : view_.coco, on = choice.on;
+        const float top = y + 10;
+        // The box, the name with its source, the format pill.
+        ImGui::SetCursorScreenPos({at.x, top + 11});
+        ImGui::PushID(int(m));
+        if (ImGui::InvisibleButton("##model", {16, 16}) && available && !locked) { choice.on = !choice.on; changed = true; }
+        mark(std::string(spec->name) + "/선택");
+        const ImVec2 box{at.x, top + 11};
+        if (on) { draw->AddRectFilled(box, {box.x + 16, box.y + 16}, available ? theme::accent : theme::bg4, 4); theme::check(draw, {box.x + 8, box.y + 8}, 11, available ? theme::ink : theme::text2); }
+        else draw->AddRect(box, {box.x + 16, box.y + 16}, faded(theme::line2, available), 4, 0, 1.5f);
+        theme::write(draw, {at.x + 26, top + 1}, faded(theme::text, on), spec->name, 13, theme::bold);
+        theme::write(draw, {at.x + 26, top + 21}, faded(theme::text3, on), spec->source, theme::caption);
+        pill(draw, at.x + width, top + 19, spec->yolo ? "YOLO" : "COCO 검출", faded(theme::text2, on), 0, faded(theme::line2, on));
+        // The options: size, epochs and input for YOLO26; epochs and batch for the others.
+        float x = at.x + 26; const float row = top + 37.5f + 10 + 6;
+        const auto label = [&](const char* text) {
+            theme::write(draw, {x, row + 15 - theme::caption / 2}, faded(theme::text3, on), text, theme::caption);
+            x += theme::extent(text, theme::caption).x + 8;
+        };
+        const auto number = [&](const char* id, int* value, int low, int high, int multiple) {
+            const ImVec2 a{x, row + 2}, b{x + 58, row + 28};
+            draw->AddRectFilled(a, b, faded(theme::bg0, on), 6); draw->AddRect(a, b, faded(theme::line2, on), 6);
+            ImGui::SetCursorScreenPos({a.x + 1, a.y + 1});
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0)); ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {7, 3});
+            ImGui::PushFont(theme::mono, theme::px(theme::caption));
+            ImGui::SetNextItemWidth(56);
+            ImGui::BeginDisabled(locked);
+            int edited = *value;
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
+            ImGui::InputScalar(id, ImGuiDataType_S32, &edited, nullptr, nullptr, "%d", ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+            const bool editing = ImGui::IsItemActive();
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                edited = std::clamp(edited, low, high);
+                if (multiple > 1) edited = std::clamp((edited + multiple / 2) / multiple * multiple, low, high);
+                if (edited != *value) { *value = edited; changed = true; }
+            }
+            ImGui::EndDisabled();
+            ImGui::PopFont(); ImGui::PopStyleVar(); ImGui::PopStyleColor();
+            if (editing) {   // ImGui's own text while typing, in the field's colours
+                draw->AddRectFilled({a.x + 1, a.y + 1}, {b.x - 1, b.y - 1}, theme::bg0, 6);
+                theme::write(draw, {a.x + 8, row + 15 - theme::caption / 2}, theme::text, std::to_string(edited), theme::caption, theme::mono);
+            } else {
+                const std::string text = std::to_string(*value);
+                theme::write(draw, {b.x - 8 - theme::extent(text, theme::caption, theme::mono).x, row + 15 - theme::caption / 2}, faded(theme::text, on), text, theme::caption, theme::mono);
+            }
+            x += 58 + 8;
+        };
+        if (spec->yolo) {
+            static const char* const sizes[] = {"n", "s"};
+            ImGui::SetCursorScreenPos({x, row});
+            if (const int pressed = segment(std::string(spec->id) + "/size", choice.size == "s" ? 1 : 0, sizes, 2, nullptr, nullptr, drawing_); pressed >= 0 && !locked) {
+                choice.size = sizes[pressed]; changed = true;
+            }
+            x += theme::extent("n", theme::caption).x + theme::extent("s", theme::caption).x + 44 + 8 + 8 + 8;
+            label("에폭"); number("##epochs", &choice.epochs, 1, 1000, 1);
+            label("입력"); number("##input", &choice.input, 320, 2560, 32);
+        } else {
+            label("에폭"); number("##epochs", &choice.epochs, 1, 1000, 1);
+            label("배치"); number("##batch", &choice.batch, 1, 64, 1);
+        }
+        ImGui::PopID();
+        y = row + 30 + 10;
+        if (m + 1 < choices_.size()) draw->AddLine({at.x, y - .5f}, {at.x + width, y - .5f}, theme::line);
+    }
+    if (changed) saveChoices();
+    // The images of each split.
+    y += 14;
+    for (int i = 0; i < 3; ++i) {
+        theme::write(draw, {at.x, y}, theme::text2, splitLabels[i], theme::caption);
+        const std::string count = grouped(view_.split[size_t(i)]) + "장";
+        theme::write(draw, {at.x + width - theme::extent(count, theme::caption, theme::mono).x, y}, theme::text, count, theme::caption, theme::mono);
+        y += 23;
+    }
+    y += 14 - 6;
+    // 학습 시작 · N개, or 중단 while a run goes.
+    ImGui::SetCursorScreenPos({at.x, y});
+    if (jobs_ && jobs_->running()) {
+        if (theme::button("중단##stopTraining", {width, 40})) later_ = [this] { stopTraining(); };
+        mark("중단");
+    } else {
+        const auto count = std::count_if(choices_.begin(), choices_.end(), [&](const ModelChoice& choice) {
+            const auto* spec = specOf(choice.model); return choice.on && spec && (spec->yolo ? view_.yolo : view_.coco); });
+        const auto reasons = blockers();
+        const bool enabled = jobs_ && count > 0 && reasons.empty();
+        const std::string text = "학습 시작 · " + std::to_string(count) + "개";
+        if (theme::button((text + "##startTraining").c_str(), {width, 40}, true, theme::Icon::Right, enabled)) later_ = [this] { startTraining(); };
+        mark("학습 시작");
+        startLabel_ = text; startEnabled_ = enabled;
+        if (jobs_ && !reasons.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            std::string tip;
+            for (const auto& reason : reasons) tip += (tip.empty() ? "" : "\n") + reason;
+            ImGui::SetTooltip("%s", tip.c_str());
+        }
+    }
+    ImGui::SetCursorScreenPos({at.x, y + 40}); ImGui::Dummy({width, 0});
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2); ImGui::PopStyleColor(2);
+}
+// The run history: started, title, state; a click chooses the run shown below.
+void App::runList() {
+    const auto runs = jobs_ ? jobs_->runs() : std::vector<RunSummary>{};
+    auto draw = ImGui::GetWindowDrawList();
+    const ImVec2 at = ImGui::GetCursorScreenPos(); const float width = ImGui::GetContentRegionAvail().x, height = 40 * float(runs.size());
+    draw->AddRectFilled(at, {at.x + width, at.y + height}, theme::bg1, 10);
+    for (size_t i = 0; i < runs.size(); ++i) {
+        const auto& run = runs[i]; const float y = at.y + 40 * float(i), mid = y + 20;
+        ImGui::SetCursorScreenPos({at.x, y});
+        if (ImGui::InvisibleButton(("##run" + run.id).c_str(), {width, 40})) selectedRun_ = int(i);
+        if (int(i) == selectedRun_) {
+            const ImDrawFlags corners = (i == 0 ? ImDrawFlags_RoundCornersTop : 0) | (i + 1 == runs.size() ? ImDrawFlags_RoundCornersBottom : 0);
+            draw->AddRectFilled({at.x, y}, {at.x + width, y + 40}, theme::bg2, corners ? 10.f : 0.f, corners ? corners : ImDrawFlags_RoundCornersNone);
+            draw->AddRectFilled({at.x, y + (i == 0 ? 4.f : 0.f)}, {at.x + 3, y + 40 - (i + 1 == runs.size() ? 4.f : 0.f)}, theme::accent);
+        }
+        if (i + 1 < runs.size()) draw->AddLine({at.x, y + 39.5f}, {at.x + width, y + 39.5f}, theme::line);
+        theme::write(draw, {at.x + 14, mid - theme::caption / 2}, theme::text3, startedLabel(run.started), theme::caption, theme::mono);
+        theme::write(draw, {at.x + 14 + 150, mid - 13.f / 2}, theme::text, runTitle(run.choice), 13);
+        const auto look = lookOf(run.state);
+        pill(draw, at.x + width - 14, mid, stateLabel(run), look.ink, look.fill, look.outline);
+    }
+    draw->AddRect(at, {at.x + width, at.y + height}, theme::line, 10);
+    ImGui::SetCursorScreenPos(at); ImGui::Dummy({width, height});
+}
+void App::progressPanel(const RunSummary& run, const RunDetail& detail) {
+    auto draw = ImGui::GetWindowDrawList();
+    const ImVec2 at = ImGui::GetCursorScreenPos(); const float width = ImGui::GetContentRegionAvail().x;
+    const int total = std::max(1, run.choice.epochs), epoch = run.state == RunState::Done ? total : run.epoch;
+    const std::string big = std::to_string(epoch) + " / " + std::to_string(total);
+    float y = at.y + 4;
+    theme::write(draw, {at.x, y}, theme::text, big, 26, theme::mono);
+    theme::write(draw, {at.x + theme::extent(big, 26, theme::mono).x + 10, y + 26 * .3f}, theme::text3, "에폭", theme::base);
+    y += 34 + 10;
+    draw->AddRectFilled({at.x, y}, {at.x + width, y + 6}, theme::bg4, 3);
+    draw->AddRectFilled({at.x, y}, {at.x + width * float(epoch) / float(total), y + 6}, run.state == RunState::Stopped ? theme::hold : theme::accent, 3);
+    y += 6 + 12;
+    const auto progress = progressOf(run, detail);
+    char map[16]; std::snprintf(map, sizeof map, "%.3f", progress.bestMap);
+    const std::string facts[4][2] = {{"검증 mAP50-95", detail.epochs.empty() ? "—" : map}, {"최고 에폭", progress.bestEpoch ? std::to_string(progress.bestEpoch) : "—"},
+                                     {"지난 시간", detail.epochs.empty() ? "—" : durationLabel(progress.elapsed, false)},
+                                     {"남은 시간", run.state == RunState::Running && !detail.epochs.empty() ? durationLabel(progress.remaining, true) : "—"}};
+    float x = at.x;
+    for (const auto& fact : facts) {
+        theme::write(draw, {x, y}, theme::text3, fact[0], theme::caption);
+        theme::write(draw, {x, y + 17}, theme::text, fact[1], 15, theme::mono);
+        x += std::max(theme::extent(fact[0], theme::caption).x, theme::extent(fact[1], 15, theme::mono).x) + 28;
+    }
+    y += 17 + 20 + 14;
+    // The validation curve (decision 14).
+    draw->AddLine({at.x, y + .5f}, {at.x + width, y + .5f}, theme::line);
+    y += 10;
+    const float w = std::min(760.f, width), h = 96;
+    double lowest = 1;
+    for (const auto& point : detail.epochs) lowest = std::min(lowest, point.map5095);
+    const double low = std::min(.6, std::floor(lowest * 10) / 10), middle = (low + 1) / 2;
+    const auto xs = [&](int e) { return at.x + 8 + float(e - 1) * (w - 16) / float(std::max(1, total - 1)); };
+    const auto ys = [&](double v) { return y + h - 6 - float((v - low) / (1 - low)) * (h - 14); };
+    for (const double level : {1.0, middle}) draw->AddLine({at.x + 8, ys(level)}, {at.x + w - 8, ys(level)}, theme::line);
+    char top[8], mid[8]; std::snprintf(top, sizeof top, "%.1f", 1.0); std::snprintf(mid, sizeof mid, "%.1f", middle);
+    theme::write(draw, {at.x + w - 8 - theme::extent(top, theme::tiny).x, ys(1) + 12 - theme::tiny}, theme::text3, top, theme::tiny);
+    theme::write(draw, {at.x + w - 8 - theme::extent(mid, theme::tiny).x, ys(middle) - 4 - theme::tiny}, theme::text3, mid, theme::tiny);
+    if (!detail.epochs.empty()) {
+        std::vector<ImVec2> points;
+        for (const auto& point : detail.epochs) points.push_back({xs(point.epoch), ys(point.map5095)});
+        draw->AddPolyline(points.data(), int(points.size()), theme::accent, ImDrawFlags_None, 2);
+        draw->AddCircleFilled(points.back(), 3.5f, theme::accent);
+    }
+    ImGui::SetCursorScreenPos(at); ImGui::Dummy({width, y + h + 4 - at.y});
+}
+void App::resultPanel(const RunSummary& run, const Evaluation& evaluation) {
+    (void)run;
+    auto draw = ImGui::GetWindowDrawList();
+    const ImVec2 at = ImGui::GetCursorScreenPos(); const float width = ImGui::GetContentRegionAvail().x;
+    const auto fixed = [](double value, int digits) { char text[32]; std::snprintf(text, sizeof text, "%.*f", digits, value); return std::string(text); };
+    const std::string tiles[8][3] = {{"mAP50", fixed(evaluation.map50, 3), ""}, {"mAP50-95", fixed(evaluation.map5095, 3), ""},
+                                     {"정밀도 · 재현율", fixed(evaluation.precision, 3), "· " + fixed(evaluation.recall, 3)}, {"추론", fixed(evaluation.msPerImage, 1), "ms/장"},
+                                     {"중심 오차 중앙값", fixed(evaluation.centreMedian, 2), "px"}, {"중심 오차 p95", fixed(evaluation.centreP95, 2), "px"},
+                                     {"놓친 공", grouped(evaluation.missed), "개"}, {"오검출", grouped(evaluation.falsePositives), "개"}};
+    const float tileWidth = (width - 3 * 12) / 4, tileHeight = 68;
+    for (int i = 0; i < 8; ++i) {
+        const ImVec2 a{at.x + float(i % 4) * (tileWidth + 12), at.y + float(i / 4) * (tileHeight + 12)}, b{a.x + tileWidth, a.y + tileHeight};
+        draw->AddRectFilled(a, b, theme::bg2, 9); draw->AddRect(a, b, theme::line, 9);
+        theme::write(draw, {a.x + 12, a.y + 10}, theme::text3, tiles[i][0], theme::caption);
+        theme::write(draw, {a.x + 12, a.y + 30}, theme::text, tiles[i][1], 20, theme::mono);
+        if (!tiles[i][2].empty())
+            theme::write(draw, {a.x + 12 + theme::extent(tiles[i][1], 20, theme::mono).x + 4, a.y + 30 + 20 * .45f}, theme::text3, tiles[i][2], theme::caption);
+    }
+    // Each camera: images, balls, missed, false positives, centre error; the worst miss rate above 1% is marked (decision 13).
+    float y = at.y + 2 * tileHeight + 12 + 14;
+    const float tableHeight = 34 * float(1 + evaluation.cameras.size());
+    draw->AddRectFilled({at.x, y}, {at.x + width, y + tableHeight}, theme::bg1, 10);
+    draw->AddRectFilled({at.x, y}, {at.x + width, y + 34}, theme::bg2, 10, ImDrawFlags_RoundCornersTop);
+    draw->AddLine({at.x, y + 33.5f}, {at.x + width, y + 33.5f}, theme::line);
+    const float columns[5] = {90, 90, 90, 90, 120};
+    const float end = at.x + width - 14;
+    const auto rightEdges = [&] { std::array<float, 5> edges{}; float edge = end; for (int c = 4; c >= 0; --c) { edges[size_t(c)] = edge; edge -= columns[c]; } return edges; }();
+    const char* heads[6] = {"카메라", "이미지", "공", "놓침", "오검출", "중심 오차 px"};
+    theme::write(draw, {at.x + 14, y + 17 - theme::caption / 2}, theme::text3, heads[0], theme::caption);
+    for (int c = 0; c < 5; ++c) theme::write(draw, {rightEdges[size_t(c)] - theme::extent(heads[c + 1], theme::caption).x, y + 17 - theme::caption / 2}, theme::text3, heads[c + 1], theme::caption);
+    const int warned = warnCamera(evaluation);
+    for (size_t r = 0; r < evaluation.cameras.size(); ++r) {
+        const auto& camera = evaluation.cameras[r]; const float top = y + 34 * float(r + 1), mid = top + 17;
+        if (r + 1 < evaluation.cameras.size()) draw->AddLine({at.x, top + 33.5f}, {at.x + width, top + 33.5f}, theme::line);
+        theme::write(draw, {at.x + 14, mid - 13.f / 2}, theme::text, camera.camera + (camera.kind.empty() ? "" : " · " + camera.kind), 13);
+        const std::string cells[5] = {grouped(camera.images), grouped(camera.balls), grouped(camera.missed), grouped(camera.falsePositives), fixed(camera.centreMedian, 2)};
+        for (int c = 0; c < 5; ++c)
+            theme::write(draw, {rightEdges[size_t(c)] - theme::extent(cells[c], 13, theme::mono).x, mid - 13.f / 2}, c == 2 && int(r) == warned ? theme::warn : theme::text, cells[c], 13, theme::mono);
+    }
+    draw->AddRect({at.x, y}, {at.x + width, y + tableHeight}, theme::line, 10);
+    ImGui::SetCursorScreenPos(at); ImGui::Dummy({width, y + tableHeight - at.y});
+}
+void App::runDetail(const RunSummary& run) {
+    const auto detail = jobs_->detail(run.id);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme::bg1)); ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(theme::line));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10); ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {16, 14});
+    ImGui::BeginChild("RunDetail", {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
+    auto draw = ImGui::GetWindowDrawList();
+    const ImVec2 at = ImGui::GetCursorScreenPos(); const float width = ImGui::GetContentRegionAvail().x;
+    const bool evaluated = run.state == RunState::Done && detail.evaluation;
+    const std::string title = runTitle(run.choice) + (evaluated ? " · 평가" : "");
+    std::string side = run.folder;
+    if (evaluated) side = detail.evaluation->scope + " · " + grouped(detail.evaluation->images) + "장 · 공 " + grouped(detail.evaluation->balls) + "개";
+    theme::write(draw, at, theme::text2, title, theme::caption, theme::bold);
+    if (run.state == RunState::Waiting) {
+        const auto look = lookOf(run.state);
+        pill(draw, at.x + width, at.y + theme::caption / 2 + 1, stateLabel(run), look.ink, look.fill, look.outline);
+    } else theme::write(draw, {at.x + width - theme::extent(side, theme::caption).x, at.y}, theme::text3, side, theme::caption);
+    ImGui::Dummy({width, 16 + 10});
+    if (evaluated) resultPanel(run, *detail.evaluation);
+    else if (run.state != RunState::Waiting) progressPanel(run, detail);
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2); ImGui::PopStyleColor(2);
+}
+void App::trainPage() {
+    const ImVec2 origin = ImGui::GetCursorScreenPos(); const ImVec2 available = ImGui::GetContentRegionAvail();
+    modelPanel(available.y);
+    ImGui::SetCursorScreenPos({origin.x + 372 + 22, origin.y});
+    ImGui::BeginChild("Runs", {available.x - 372 - 22, available.y});
+    const auto runs = jobs_ ? jobs_->runs() : std::vector<RunSummary>{};
+    if (!runs.empty()) {
+        selectedRun_ = std::clamp(selectedRun_, 0, int(runs.size()) - 1);
+        runList();
+        ImGui::Dummy({0, 14});
+        runDetail(runs[size_t(selectedRun_)]);
+    }
+    ImGui::EndChild();
+}
+void App::trainStatus(ImDrawList* draw, ImVec2 origin) {
+    if (!jobs_) return;
+    const auto runs = jobs_->runs();
+    std::string text;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        if (runs[i].state != RunState::Running) continue;
+        text = modelName(runs[i].choice) + " 학습 중";
+        if (i + 1 < runs.size() && runs[i + 1].state == RunState::Waiting) text += " · 다음 " + modelName(runs[i + 1].choice);
+        break;
+    }
+    if (text.empty() && selectedRun_ < int(runs.size()) && runs[size_t(selectedRun_)].state == RunState::Done) {
+        const auto& run = runs[size_t(selectedRun_)];
+        text = modelName(run.choice) + " 완료";
+        if (const auto best = progressOf(run, jobs_->detail(run.id)).bestEpoch) text += " · 최고 에폭 " + std::to_string(best);
+    }
+    theme::write(draw, {origin.x + 14, origin.y + 14 - theme::caption / 2}, theme::text3, text, theme::caption);
+}
+// Closing while a run goes: stop it and close, or keep working (DESIGN.md 학습).
+void App::closeDialog() {
+    if (closeAsked_ && !ImGui::IsPopupOpen("학습 중")) ImGui::OpenPopup("학습 중");
+    bool dismiss = false;
+    closeShown_ = false;
+    if (theme::beginDialog("학습 중", "학습 중", 480, &dismiss)) {
+        closeShown_ = true;
+        std::string body;
+        if (jobs_) for (const auto& run : jobs_->runs())
+            if (run.state == RunState::Running) { body = modelName(run.choice) + " · " + std::to_string(run.epoch) + "/" + std::to_string(run.choice.epochs); break; }
+        ImGui::TextUnformatted(body.c_str());
+        theme::dialogFooter();
+        if (theme::footerButton("중단하고 종료", nullptr, true)) { stopTraining(); closeApproved_ = true; closeAsked_ = false; ImGui::CloseCurrentPopup(); }
+        mark("중단하고 종료");
+        if (theme::footerButton("계속", "Esc", false) || dismiss) { closeAsked_ = false; ImGui::CloseCurrentPopup(); }
+        mark("계속");
+        theme::endDialog();
+    }
+}
+
 // ---- hidden checks
 void App::showForCapture(const std::string& view) {
     if (view == "new-project") beginCreate();
@@ -666,6 +1048,77 @@ bool App::selfCheckStep(const std::string& which, int step) {
         case 4:
             expect(project_->exports.size() == 3 && view_.ready && saved().at("hp/r1") == "train", "빼기 must take the missing export out and keep the other's split");
             { std::error_code ignored; fs::remove_all(checkFolder_, ignored); }
+            return false;
+        }
+        return false;
+    }
+    if (which == "train") {
+        const auto saved = [this] { return loadProject(project_->folder); };
+        switch (step) {
+        case 0:
+            expect(project_.has_value() && !jobs_, "the train check starts without jobs");
+            click("학습");
+            return true;
+        case 1:
+            // Without a job source the button is off and a press does nothing (decision 11).
+            expect(tab_ == Tab::Train && startLabel_ == "학습 시작 · 2개" && !startEnabled_, "without jobs 학습 시작 must be off");
+            click("학습 시작");
+            return true;
+        case 2:
+            expect(!jobs_ && !fs::exists(project_->folder / "data"), "a press on the off button must do nothing");
+            jobs_ = std::make_unique<FakeJobs>("empty", [] { return glfwGetTime(); });   // the hook: a fake job source from here on
+            click("D-FINE-S/선택");
+            return true;
+        case 3:
+            expect(startLabel_ == "학습 시작 · 1개" && !saved().settings["models"]["dfine-s"].value("on", true), "D-FINE-S off must be saved");
+            click("D-FINE-S/선택");
+            return true;
+        case 4:
+            expect(startLabel_ == "학습 시작 · 2개" && startEnabled_ && saved().settings["models"]["dfine-s"].value("on", false), "D-FINE-S on must be saved");
+            click("학습 시작");
+            return true;
+        case 5: {
+            const auto runs = jobs_->runs();
+            expect(runs.size() == 2 && runs[0].state == RunState::Running && runs[0].choice.model == "yolo26" && runs[1].state == RunState::Waiting,
+                   "학습 시작 must queue two runs, the first running");
+            bool written = false;
+            for (const auto& entry : fs::directory_iterator(project_->folder / "data")) written = written || fs::is_regular_file(entry.path() / "dataset.json");
+            expect(written && saved().runs.empty(), "the dataset must be written and no run recorded in the project file");
+            click("중단");
+            return true;
+        }
+        case 6: {
+            const auto runs = jobs_->runs();
+            expect(runs.size() == 1 && runs[0].state == RunState::Stopped && stateLabel(runs[0]).starts_with("중단 · ") && stateLabel(runs[0]).ends_with("/40") &&
+                   !jobs_->running(), "중단 must keep the run and drop the waiting one");
+            return false;
+        }
+        }
+        return false;
+    }
+    if (which == "close") {
+        switch (step) {
+        case 0:
+            if (!jobs_) jobs_ = std::make_unique<FakeJobs>("running", [] { return glfwGetTime(); });
+            expect(jobs_->running() && !canClose(), "the close check needs a run going");
+            glfwSetWindowShouldClose(glfwGetCurrentContext(), true);
+            waitFrames_ = 3;
+            return true;
+        case 1:
+            expect(closeAsked_ && closeShown_, "closing during a run must ask");
+            click("계속");
+            return true;
+        case 2:
+            expect(!closeAsked_ && !closeApproved_ && !glfwWindowShouldClose(glfwGetCurrentContext()) && jobs_->running(), "계속 must keep the window and the run");
+            glfwSetWindowShouldClose(glfwGetCurrentContext(), true);
+            waitFrames_ = 3;
+            return true;
+        case 3:
+            expect(closeShown_, "closing again must ask again");
+            click("중단하고 종료");
+            return true;
+        case 4:
+            expect(closeApproved_ && !jobs_->running() && stateLabel(jobs_->runs()[0]) == "중단 · 17/40", "중단하고 종료 must stop the run and close");
             return false;
         }
         return false;

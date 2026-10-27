@@ -64,7 +64,6 @@ int main() {
     if ((view == "run" || view == "result") && config.fakeJobs.empty()) config.fakeJobs = view == "run" ? "running" : "result";
     config.gpu = boccia::hub::gpu();
     config.hidden = hidden;
-    (void)selectRun;
     // A check on the fixture works on a copy of its project, so the fixture stays as the captures need it. The exports are
     // named by absolute paths, so only the project folder is copied.
     fs::path copies;
@@ -98,6 +97,7 @@ int main() {
         });
         if (!addExports.empty()) app.dropped(addExports);
         if (!view.empty()) app.showForCapture(view);
+        if (selectRun >= 0) app.selectRunForCapture(selectRun);
         const auto start = std::chrono::steady_clock::now();
         int settled = 0, step = 0;
         while (!glfwWindowShouldClose(window)) {
@@ -113,6 +113,9 @@ int main() {
                 selfTest.clear();
                 glfwSetWindowShouldClose(window, true);
             }
+            // Closing while a run goes asks first (the app's 학습 중 dialog); once stopped there, the window closes.
+            if (glfwWindowShouldClose(window) && !app.canClose() && !app.closeApproved()) { glfwSetWindowShouldClose(window, false); app.askClose(); }
+            if (app.closeApproved() && selfTest.empty()) glfwSetWindowShouldClose(window, true);
             ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
             app.draw();
             ImGui::Render();
