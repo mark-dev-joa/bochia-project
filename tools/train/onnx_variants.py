@@ -1,5 +1,5 @@
-"""Deployment variants of an exported YOLO ONNX (NMS inside, float input [1,3,S,S]):
-  <stem>-u8.onnx       the same network with a byte input image_u8 [1,S,S,3] (RGB, letterboxed) and the /255 inside the
+"""Deployment variants of an exported YOLO ONNX (NMS inside, float input [1,3,H,W]):
+  <stem>-u8.onnx       the same network with a byte input image_u8 [1,H,W,3] (RGB, letterboxed) and the /255 inside the
                        graph, so the program uploads 3 bytes a pixel instead of 12 and skips its own float conversion
   <stem>-u8-fp16.onnx  the same with the backbone, neck and head towers in fp16; the head's box decode (anchors and
                        strides) and the NMS tail stay fp32 so the coordinates keep their sub-pixel precision
@@ -121,9 +121,10 @@ print(f"{paths['fp32-u8']} ({paths['fp32-u8'].stat().st_size / 1048576:.1f} MB),
 if "image" in options:   # the three models on one image, through ONNX Runtime on the CPU: the boxes must agree
     import cv2
     import onnxruntime as ort
-    image = cv2.imread(options["image"]); size = [d.dim_value for d in source.graph.input[0].type.tensor_type.shape.dim][2]
-    h, w = image.shape[:2]; s = size / max(h, w); nw, nh = round(w * s), round(h * s)
-    canvas = np.full((size, size, 3), 114, np.uint8); px, py = (size - nw) // 2, (size - nh) // 2
+    image = cv2.imread(options["image"])
+    _, _, target_h, target_w = [d.dim_value for d in source.graph.input[0].type.tensor_type.shape.dim]
+    h, w = image.shape[:2]; s = min(target_w / w, target_h / h); nw, nh = round(w * s), round(h * s)
+    canvas = np.full((target_h, target_w, 3), 114, np.uint8); px, py = (target_w - nw) // 2, (target_h - nh) // 2
     canvas[py:py + nh, px:px + nw] = cv2.resize(image, (nw, nh), interpolation=cv2.INTER_LINEAR)
     rgb = np.ascontiguousarray(canvas[:, :, ::-1])
     def run(path, blob):

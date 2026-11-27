@@ -2,7 +2,7 @@
 cares: balls found and missed, false balls, centre error per camera. The same rule as eval_centres.py: a prediction hits
 when its centre lies within the labelled ball's radius.
 
-Usage: python eval_centres_coco.py <export folder> <split> <results.json> [conf=0.25]
+Usage: python eval_centres_coco.py <export folder> <split> <results.json> [conf=0.25] [summary=<json>]
 """
 import collections
 import json
@@ -44,3 +44,15 @@ for camera in sorted(per):
     total["errors"] += s["errors"]
 e = total["errors"] or [0.0]
 print(f"{'all':10} {total['labels']:7} {total['hits']:7} {total['labels'] - total['hits']:7} {total['false']:6} {total['hits'] / max(1, total['labels']):7.3f} {statistics.median(e):18.2f}")
+
+if "summary" in options:
+    def summarise(s):
+        errors = sorted(s["errors"])
+        return {"labels": s["labels"], "found": s["hits"], "missed": s["labels"] - s["hits"], "false": s["false"],
+                "recall": s["hits"] / max(1, s["labels"]),
+                "centre_median_px": statistics.median(errors) if errors else None,
+                "centre_p95_px": errors[max(0, int(len(errors) * .95) - 1)] if errors else None}
+    summary = {"split": split, "images": len(images), "confidence": conf,
+               "matching_rule": "one-to-one nearest centre within max(label radius, 4 pixels), label order",
+               "total": summarise(total), "cameras": {str(camera): summarise(s) for camera, s in per.items()}}
+    pathlib.Path(options["summary"]).write_text(json.dumps(summary, indent=2), encoding="utf-8")
