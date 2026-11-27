@@ -2,7 +2,8 @@
 (its file list in exports/jobs/<id>.json), every content once under exports/files/<sha256>, and the export folder rebuilt
 under exports/<worker folder>/<export name>/ the way the labeler wrote it.
 
-requested -> exporting -> uploading -> done, or failed; a new request for the same recording is a new record."""
+requested -> exporting -> uploading -> done, or failed; a new request for the same recording is a new record.
+A raw request (원본 가져오기, 2026-11-03) asks for the recording's images alone; the screen shows it as <recording>#raw."""
 import hashlib
 import json
 import os
@@ -20,7 +21,7 @@ UNSAFE = re.compile(r'[<>"|?*\x00-\x1f]')
 TOPS = ("images", "labels", "annotations", "crops")   # the export's folders; manifest.json sits beside them
 LINKED = ("images", "crops")   # big and never edited: hard links to the stored content, the rest is copied
 REPORTED = ("exporting", "uploading", "failed")
-SHOWN = ("id", "recording", "name", "state", "done", "total", "error", "time", "updated", "folder", "images", "files", "finished")
+SHOWN = ("id", "recording", "raw", "name", "state", "done", "total", "error", "time", "updated", "folder", "images", "files", "finished")
 MAX_FILE = 2 << 30
 MAX_FILES = 200_000
 CHUNK = 1 << 20
@@ -93,7 +94,7 @@ class Collects:
         path = self.store / digest
         return path.is_file() and path.stat().st_size == size
 
-    def request(self, worker_id, recording, name):
+    def request(self, worker_id, recording, name, raw=False):
         if not isinstance(recording, str) or not RECORDING.match(recording) or not recording.strip("."):
             raise CollectError(400, "recording is required")
         name = str(name or recording).strip()[:80] or recording
@@ -103,10 +104,10 @@ class Collects:
                 cid = "k-" + secrets.token_hex(4)
             stamp = now()
             self.jobs[cid] = {"id": cid, "worker": worker_id, "recording": recording, "name": name, "state": "requested",
-                              "done": 0, "total": 0, "error": "", "time": stamp, "updated": stamp}
+                              "done": 0, "total": 0, "error": "", "time": stamp, "updated": stamp, "raw": raw is True}
             self._write()
             job = dict(self.jobs[cid])
-        self.say(f"{worker_id} ← 가져오기 {name}")
+        self.say(f"{worker_id} ← {'원본 가져오기' if job['raw'] else '가져오기'} {name}")
         return job
 
     def report(self, worker_id, cid, body):
@@ -245,7 +246,7 @@ class Collects:
     def latest(self, worker_id):
         """The newest record per recording of the worker, as the hub's screen shows it."""
         with self.lock:
-            return {job["recording"]: {key: job[key] for key in SHOWN if key in job}
+            return {job["recording"] + ("#raw" if job.get("raw") else ""): {key: job[key] for key in SHOWN if key in job}
                     for job in self.jobs.values() if job["worker"] == worker_id}
 
     def folder(self, worker_id, cid):

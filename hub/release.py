@@ -25,22 +25,26 @@ def version_id(version):
 
 
 def release_files(root, app):
-    """(path in the manifest, source file), by path. A worker's own files (labeler/data, labeler/logs), the copy a running
-    labeler left (*-previous.exe) and the launcher inside labeler/ stay out; the launcher goes in at the top."""
+    """(path in the manifest, source file), by path. A worker's own files (labeler/data, labeler/logs and the same in
+    tracker/), the copy a running program left (*-previous.exe) and the launcher inside labeler/ stay out; the launcher
+    goes in at the top. The tracker rides along with the labeler (2026-11-03 "트래커도 라벨러 배포에 같이 합치고 싶어")."""
     if app != "labeler":
         raise ValueError(f"unknown app: {app}")
     root = Path(root)
     labeler = root / "labeler"
     found = []
-    if labeler.is_dir():
-        for path in labeler.rglob("*"):
+    for program in ("labeler", "tracker"):
+        base = root / program
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*"):
             if not path.is_file():
                 continue
-            relative = path.relative_to(labeler).as_posix()
+            relative = path.relative_to(base).as_posix()
             parts = relative.lower().split("/")
             if (len(parts) > 1 and parts[0] in ("data", "logs")) or parts[-1].endswith("-previous.exe") or relative.lower() == "boccialauncher.exe":
                 continue
-            found.append(("labeler/" + relative, path))
+            found.append((f"{program}/{relative}", path))
     for folder in ("models", "cuda"):
         base = root / folder
         if base.is_dir():
@@ -158,6 +162,23 @@ def current_version(storage, app):
         if isinstance(entry, dict) and entry.get("id") == ident:
             return str(entry.get("version", ""))
     return ""
+
+
+MODEL = re.compile(r"^models/boccia/([^/]+?-(\d{8}))(-[^/]*)?\.onnx$")
+
+
+def newest_model(manifest):
+    """The detector a version brings last: the latest training date among models/boccia (yolo26n-20261127-1280x960-u8.onnx
+    -> "yolo26n-20261127"), the full-frame one first among a date's files. {"name", "sha256"}, or None without one."""
+    found = []
+    for entry in (manifest or {}).get("files", []):
+        match = MODEL.match(str(entry.get("path", "")))
+        if match:
+            found.append((match.group(2), "1280x960" in (match.group(3) or ""), match.group(1), entry.get("sha256", "")))
+    if not found:
+        return None
+    _, _, name, digest = max(found)
+    return {"name": name, "sha256": digest}
 
 
 def current(storage, app):

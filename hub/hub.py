@@ -118,6 +118,7 @@ class Hub:
             (self.storage / folder).mkdir(parents=True, exist_ok=True)
         self.workers = self._read_json("workers.json", {})
         self.tokens = self._read_json("tokens.json", {})
+        self.received = self._read_json("releases/received.json", {})   # worker -> {sha256: when the hub finished sending it}
         self.sessions = {}      # token hash -> id of the latest registration with that token
         self.status = {}
         self.clock = {}         # worker id -> last received stamp handed out
@@ -310,6 +311,12 @@ class Hub:
             self.wake.notify_all()      # its command wait ends now
         self.say(f"{worker_id} 종료")
 
+    def note_received(self, worker, digest):
+        """A release file went out whole to this worker's launcher (2026-11-27: the screen says who has the new model)."""
+        with self.lock:
+            self.received.setdefault(worker, {})[digest] = now()
+            self._write_json("releases/received.json", self.received)
+
     def token_owner(self, hash_):
         """The worker an invite code belongs to: what the launcher needs to take a release (no /register), and the name
         GET /me tells the apps, so no worker types it."""
@@ -327,6 +334,7 @@ class Hub:
     def worker_list(self):
         threshold = datetime.now() - timedelta(seconds=CONNECTED_SECONDS)
         latest = release.current_version(self.storage, "labeler")   # the screen marks a labeler that is not on it
+        model = release.newest_model(release.current(self.storage, "labeler"))
         with self.lock:
             result = []
             for worker_id, entry in self.workers.items():
@@ -341,7 +349,9 @@ class Hub:
                                "registered": entry.get("registered", ""), "last_action": self._last_action(worker_id),
                                "device": entry.get("device"), "summary": entry.get("summary"),
                                "status": self.status.get(worker_id, {}), "collects": self.collects.latest(worker_id),
-                               "release": latest if entry.get("app") == "labeler" else ""})
+                               "release": latest if entry.get("app") == "labeler" else "",
+                               "model": {"name": model["name"], "received": self.received.get(entry.get("worker", ""), {}).get(model["sha256"], "")}
+                                        if model and entry.get("app") == "labeler" else None})
             return result
 
     def _last_action(self, worker_id):
@@ -610,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["me"] and method == "GET":
             return self._json({"worker": hub.token_owner(hash_)})
         if parts[:1] == ["releases"] and method == "GET":   # the launcher (design/hub/LAUNCHER.md): an invite code, no registration
-            hub.token_owner(hash_)
+            owner = hub.token_owner(hash_)
             if len(parts) == 2:
                 manifest = release.current(hub.storage, parts[1])
                 if manifest is None:
@@ -620,7 +630,8 @@ class Handler(BaseHTTPRequestHandler):
                 path = release.blob(hub.storage, parts[2])
                 if path is None:
                     raise HubError(404, "no such file")
-                return self._stream(path)
+                self._stream(path)
+                return hub.note_received(owner, parts[2])   # only after the last byte: a cut download raises above
             raise HubError(404, "no such route")
         if parts == ["register"] and method == "POST":
             return self._json(hub.register(hash_, self._parse(body)))
@@ -702,8 +713,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"id": hub.queue_command(worker_id, request.get("name", ""), request.get("value", ""))})
             if rest == ["collect"] and method == "POST":   # the screen's 가져오기: a record, and the command that asks the labeler
                 request = self._parse(body)
-                job = hub.collects.request(worker_id, request.get("recording"), request.get("name"))
-                hub.queue_command(worker_id, "collect", json.dumps({"job": job["id"], "recording": job["recording"]}))
+                job = hub.collects.request(worker_id, request.get("recording"), request.get("name"), request.get("raw") is True)
+                asked = {"job": job["id"], "recording": job["recording"]}
+                if job["raw"]:
+                    asked["raw"] = True   # 원본 가져오기: the images alone
+                hub.queue_command(worker_id, "collect", json.dumps(asked))
                 return self._json(job)
             if len(rest) == 3 and rest[0] == "collects" and rest[2] == "open" and method == "POST":
                 hub.opener(hub.collects.folder(worker_id, rest[1]))

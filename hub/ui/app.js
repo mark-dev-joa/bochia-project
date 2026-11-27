@@ -73,13 +73,18 @@ const project = (worker) => (worker.status && worker.status.project) || (worker.
 const head = (text) => (text || "").split(" · ")[0];
 // A labeler not on the version the hub sends (2026-10-26): the version, then 이전 버전 with the current one as its tip.
 const behind = (worker) => worker.app === "labeler" && !!worker.release && !!worker.version && worker.version !== worker.release;
+// Whether the hub sent this worker the newest model of the release (2026-11-27): the launcher takes only the files it lacks.
+const modelHtml = (worker) => !worker.model ? "—" : esc(worker.model.name) + (worker.model.received
+  ? ` · 받음 ${esc(worker.model.received.slice(5, 10))} ${esc(hhmm(worker.model.received))}` : ` <span class="old">· 안 받음</span>`);
+const modelMissing = (worker) => worker.model && !worker.model.received ? ` <span class="old">· 모델 안 받음</span>` : "";
 const versionHtml = (worker) => esc(shortVersion(worker.version)) + (behind(worker) ? ` <span class="old" title="최신 ${esc(shortVersion(worker.release))}">· 이전 버전</span>` : "");
-// A recording's 가져오기 (design/hub/COLLECT.md): the button, or the state of its newest request.
-function collectCell(worker, r) {
+// A recording's 가져오기 (design/hub/COLLECT.md): the button, or the state of its newest request. raw: 원본 가져오기
+// (2026-11-03), the images alone, for any recording, labelled or not.
+function collectCell(worker, r, raw = false) {
   if (!r.id) return '<span class="take"></span>';   // a labeler from before 10-26 does not name its recordings
-  const job = (worker.collects || {})[r.id];
-  const ask = (label) => (worker.connected && r.reviewed > 0
-    ? `<button class="btn xs" data-act="collect" data-rec="${esc(r.id)}" data-name="${esc(r.name)}">${label}</button>` : "");
+  const job = (worker.collects || {})[r.id + (raw ? "#raw" : "")];
+  const ask = (label) => (worker.connected && (raw ? !behind(worker) : r.reviewed > 0)   // an older labeler would send the labels too
+    ? `<button class="btn xs" data-act="collect" data-rec="${esc(r.id)}" data-name="${esc(r.name)}"${raw ? ' data-raw="1"' : ""}>${raw ? "원본 " + label : label}</button>` : "");
   if (!job) return `<span class="take">${ask("가져오기")}</span>`;
   const updated = localTime(job.updated);
   const silent = updated && Date.now() - updated.getTime() > 120000;   // the labeler closed or the connection broke
@@ -143,7 +148,7 @@ function workersPage() {
       : `<b>떨어짐</b>${esc(hhmm(worker.last_seen))}`;
     const rate = worker.connected ? `${num(last10Of(worker))}장 / 10분` : "";
     return `<a class="row${worker.connected ? "" : " off"}" href="${workerLink(worker.id)}">
-      <div class="who"><span class="dot"></span><span><b class="cut">${esc(worker.worker)}</b><small>${esc(worker.pc)} · ${usesGpu(worker) ? "GPU" : "CPU"} · ${versionHtml(worker)}</small></span></div>
+      <div class="who"><span class="dot"></span><span><b class="cut">${esc(worker.worker)}</b><small>${esc(worker.pc)} · ${usesGpu(worker) ? "GPU" : "CPU"} · ${versionHtml(worker)}${modelMissing(worker)}</small></span></div>
       <span class="cut">${esc(project(worker))}</span>
       <div class="pg"><div class="l"><b>${num(p.reviewed)} / ${num(p.target)}</b><span>${rate}</span></div><span class="bar"><i class="${p.target && p.reviewed >= p.target ? "ok" : ""}" style="width:${width}%"></i></span></div>
       <div class="now"><b>${esc(now.main)}</b><small class="${now.warn ? "w" : ""}">${esc(now.sub)}</small></div>
@@ -192,7 +197,7 @@ function workerHead(worker, tab) {
   const device = usesGpu(worker) ? `GPU${worker.device && worker.device.name ? " · " + shortGpu(worker.device.name) : ""}` : "CPU";
   return `<div class="crumb"><a href="#/workers">${icon("back")}작업자</a><span>›</span><b>${esc(worker.worker)}</b><span class="dot${worker.connected ? "" : " off"}" style="margin-left:4px"></span></div>
     <div class="who-big"><div class="facts">
-      ${fact("PC", worker.pc, true)}${factHtml("라벨러", versionHtml(worker), true)}${fact("실행 장치", device)}${fact("프로젝트", project(worker))}
+      ${fact("PC", worker.pc, true)}${factHtml("라벨러", versionHtml(worker), true)}${factHtml("모델", modelHtml(worker), true)}${fact("실행 장치", device)}${fact("프로젝트", project(worker))}
       ${fact("진행", p ? `${num(p.reviewed)} / ${num(p.target)}` : "—", true)}${fact("지금", nowLine(worker).main)}
       ${fact("붙음", worker.connected && worker.registered ? `${hhmm(worker.registered)}부터` : "—", true)}
     </div></div>
@@ -214,7 +219,7 @@ function progressTab(worker) {
   const p = progressOf(worker);
   if (!p) return '<div class="card"><div class="empty">프로젝트 없음</div></div>';
   const recordings = p.recordings || [];
-  const rr = (r) => `<div class="rr"><span class="cut">${esc(r.name)}</span><span class="n"><b>${num(r.reviewed)}</b> / ${num(r.target)}</span><span class="bar"><i class="${r.target && r.reviewed >= r.target ? "ok" : ""}" style="width:${r.target ? Math.round((100 * r.reviewed) / r.target) : 0}%"></i></span>${collectCell(worker, r)}</div>`;
+  const rr = (r) => `<div class="rr"><span class="cut">${esc(r.name)}</span><span class="n"><b>${num(r.reviewed)}</b> / ${num(r.target)}</span><span class="bar"><i class="${r.target && r.reviewed >= r.target ? "ok" : ""}" style="width:${r.target ? Math.round((100 * r.reviewed) / r.target) : 0}%"></i></span>${collectCell(worker, r)}${collectCell(worker, r, true)}</div>`;
   const days = p.days || [];
   const max = Math.max(1, ...days.map((d) => d.count || 0));
   const day = (d) => `<div class="day"><i style="height:${Math.round((100 * (d.count || 0)) / max)}%"></i><small>${esc((d.date || "").slice(-2))}</small><b>${num(d.count)}</b></div>`;
@@ -318,7 +323,7 @@ document.addEventListener("click", async (event) => {
     const base = `/api/workers/${encodeURIComponent(r.id)}`;
     target.disabled = true;
     try {
-      if (act === "collect") await post(`${base}/collect`, { recording: target.dataset.rec, name: target.dataset.name });
+      if (act === "collect") await post(`${base}/collect`, { recording: target.dataset.rec, name: target.dataset.name, raw: !!target.dataset.raw });
       else await post(`${base}/collects/${encodeURIComponent(target.dataset.job)}/open`, {});
     } catch (error) { /* the row shows the state the hub has */ }
     refresh();

@@ -21,7 +21,7 @@
 3. 내보내는 동안 `POST /collect/<id>/state {state: exporting, done, total}`.
 4. 끝나면 내보낸 폴더의 파일마다 SHA-256을 재서 `POST /collect/<id>/manifest {name, files: [{path, size, sha256}]}` → 허브가
    없는 내용만 답(`missing`) → `PUT /collect/<id>/blobs/<sha256>`로 하나씩(허브가 해시와 크기를 확인) → `POST /collect/<id>/done`.
-   올리는 동안 `state: uploading, done, total`(파일 수). 실패는 `state: failed, error`.
+   올리는 동안 `state: uploading, done, total`(이미지 장수, 허브에 이미 있는 이미지는 처음부터 done, 2026-11-03). 실패는 `state: failed, error`.
 5. 허브는 내용을 `exports/files/<sha256>`에 한 벌만 두고, `exports/<작업자 폴더>/<내보내기 이름>/`에 내보내기와 같은 모양으로
    놓는다(이미지는 하드링크, 나머지는 복사). 기록은 `exports/collects.json`.
 
@@ -35,3 +35,12 @@
 - 보내기는 허브 클라이언트와 다른 연결·스레드(`hub::FolderUpload`)라 상태·명령이 막히지 않는다. 라벨러를 닫으면 멈추고,
   다시 누르면 이어서(없는 것만) 보낸다.
 - 숨긴 점검은 실제 설정을 쓰지 않고, 테스트는 실제 허브 저장소를 쓰지 않는다.
+
+## 원본 가져오기 (2026-11-03)
+
+라벨링하지 않은 촬영도 모델을 돌려 보려고 이미지만 가져온다.
+
+- 진행 탭 촬영 줄마다 `원본 가져오기`. 확인한 이미지가 없어도 나오고, 최신 버전이 아닌 라벨러에는 안 나온다(옛 라벨러는 라벨까지 보낸다).
+- `POST /api/workers/<id>/collect`에 `raw: true` → 명령 값에도 `raw: true`. 화면 기록은 `<촬영 id>#raw`로 라벨 가져오기와 따로 둔다.
+- 라벨러는 `images_only` 내보내기: 장면 고르기가 남긴 그 촬영의 이미지 전부(확인 여부와 상관없이), `images/`와 `manifest.json`만.
+  지문은 라벨 내보내기와 달라 서로 재사용하지 않는다.

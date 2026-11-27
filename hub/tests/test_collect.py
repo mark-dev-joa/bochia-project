@@ -91,6 +91,17 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(json.loads(commands[0]["value"]), {"job": job["id"], "recording": "a1b2c3d4e5f60718"})
         self.assertEqual(self.latest()["state"], "requested")
 
+    def test_a_raw_request_asks_for_the_images_alone_beside_the_labelled_one(self):
+        """원본 가져오기 (2026-11-03): the command says raw, and the screen keeps it apart from the recording's 가져오기."""
+        labelled = self.ask()
+        status, raw = self.call("POST", "/api/workers/홍길동@joonyeon/collect", {"recording": "a1b2c3d4e5f60718", "name": "촬영 01", "raw": True})
+        self.assertEqual(status, 200, raw)
+        self.assertTrue(raw["raw"])
+        commands = self.call("GET", "/commands", token=self.token)[1]["commands"]
+        self.assertEqual(json.loads(commands[-1]["value"]), {"job": raw["id"], "recording": "a1b2c3d4e5f60718", "raw": True})
+        self.assertEqual(self.latest()["id"], labelled["id"])
+        self.assertEqual(self.latest("a1b2c3d4e5f60718#raw")["id"], raw["id"])
+
     def test_a_request_needs_a_recording_and_a_worker(self):
         self.assertEqual(self.call("POST", "/api/workers/홍길동@joonyeon/collect", {"name": "촬영 01"})[0], 400)
         self.assertEqual(self.call("POST", "/api/workers/홍길동@joonyeon/collect", {"recording": "../x"})[0], 400)

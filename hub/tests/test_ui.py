@@ -93,6 +93,18 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("보내는 중 1,234 / 2,265", dom)
         self.assertIn("가져오기", dom)   # 촬영 01: confirmed, not asked yet
 
+    def test_progress_offers_the_images_alone_and_shows_their_state(self):   # 원본 가져오기, 2026-11-03
+        tree = self.temp / "current"   # an older labeler would send the labels too: the worker's version is the current one
+        for path in ("labeler/boccia_labeler.exe", "labeler/BocciaLauncher.exe"):
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_bytes(path.encode())
+        register(self.temp / "store", "labeler", tree, "2026-10-20 09:12 · 8bab00d")
+        job =self.hub.collects.request("홍길동@joonyeon", "rec02", "촬영 02", raw=True)
+        self.hub.collects.report("홍길동@joonyeon", job["id"], {"state": "exporting", "done": 30, "total": 120})
+        dom = self.dump(f"#/workers/{WORKER}/progress", "내보내는 중")
+        self.assertIn("내보내는 중 25%", dom)
+        self.assertIn("원본", dom)   # the other recordings, labelled or not
+
     def test_progress_shows_a_taken_recording(self):
         job = self.hub.collects.request("홍길동@joonyeon", "rec03", "촬영 03")
         digest = hashlib.sha256(b"{}").hexdigest()
@@ -111,6 +123,24 @@ class ScreenTest(unittest.TestCase):
         dom = self.dump("#/workers", "이전 버전")
         self.assertIn("10-20 09:12", dom)
         self.assertIn("이전 버전", dom)
+
+    def test_worker_shows_whether_the_new_model_arrived(self):   # 2026-11-27 "받았는지 안받았는지를 몰라서"
+        tree = self.temp / "model-tree"
+        for path in ("labeler/boccia_labeler.exe", "labeler/BocciaLauncher.exe", "models/boccia/yolo26n-20261127-1280x960-u8.onnx"):
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_bytes(path.encode())
+        manifest = register(self.temp / "store", "labeler", tree, "2026-10-21 16:33 · 0aef5e2")["manifest"]
+        self.assertIn("모델 안 받음", self.dump("#/workers", "모델 안 받음"))
+        dom = self.dump(f"#/workers/{WORKER}", "안 받음")
+        self.assertIn("yolo26n-20261127", dom)
+        model = next(f for f in manifest["files"] if f["path"].startswith("models/"))
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/releases/files/{model['sha256']}")
+        request.add_header("Authorization", f"Bearer {self.token}")
+        urllib.request.urlopen(request, timeout=10).read()
+        dom = self.dump(f"#/workers/{WORKER}", "· 받음")
+        self.assertIn("yolo26n-20261127 · 받음", dom)
+        row = next(line for line in self.dump("#/workers", "홍길동").splitlines() if "joonyeon" in line)
+        self.assertNotIn("모델 안 받음", row)
 
     def test_settings_has_shutdown_and_storage(self):
         dom = self.dump("#/settings", str(self.temp / "store"))
